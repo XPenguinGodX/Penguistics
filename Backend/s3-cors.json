@@ -1,8 +1,8 @@
 {
   "CORSRules": [
     {
-      "AllowedOrigins": ["*"],
-      "AllowedMethods": ["PUT"],
+      "AllowedOrigins": ["https://penguistics.com", "https://www.penguistics.com", "http://localhost:5000"],
+      "AllowedMethods": ["POST"],
       "AllowedHeaders": ["Content-Type"],
       "MaxAgeSeconds": 300
     },

@@ -13,12 +13,15 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from models.Reports import Report
 from models.Users import User
+from models.Security import allow_request, RateLimitExceeded
+from models.Uploads import Uploads, UploadError, UPLOAD_KEY
 
-# Short timeouts and no retries: a slow geocoder must not use up this function's 15 seconds.
+# Short timeouts and no retries keep S3 and geocoding inside the 29-second API budget.
 # (The validator call is asynchronous and returns at once, so it is unaffected.)
 lambda_client = boto3.client('lambda', config=Config(
     connect_timeout=2, read_timeout=6, retries={'total_max_attempts': 1}))
-s3 = boto3.client('s3')
+s3 = boto3.client('s3', config=Config(
+    connect_timeout=2, read_timeout=5, retries={'total_max_attempts': 1}))
 logger = logging.getLogger(__name__)
 IMAGE_KEY = re.compile(r'PenguinAlbum/Potholes/[0-9a-f-]{36}\.(jpg|png|webp)')
 MAX_TITLE = 100
@@ -130,7 +133,7 @@ def handler(event, context):
     long = coordinate(data.get('long'), 180)
     lat = coordinate(data.get('lat'), 90)
     location_source = data.get('location_source', 'ONSITE')
-    if not isinstance(image_key, str) or not IMAGE_KEY.fullmatch(image_key):
+    if not isinstance(image_key, str) or not UPLOAD_KEY.fullmatch(image_key):
         return response(400, {'message': 'Upload the image before submitting the report.'})
     if title is None:
         return response(400, {'message': f'Title must be 1-{MAX_TITLE} characters.'})
@@ -138,7 +141,7 @@ def handler(event, context):
         return response(400, {'message': f'Description must be 1-{MAX_DESCRIPTION} characters.'})
     if long is None or lat is None:
         return response(400, {'message': 'A valid GPS location is required.'})
-    if location_source not in LOCATION_SOURCES:
+    if not isinstance(location_source, str) or location_source not in LOCATION_SOURCES:
         return response(400, {'message': 'Unknown location source.'})
 
     device_long = device_lat = None
@@ -161,6 +164,10 @@ def handler(event, context):
         user = User.get_by_username(username)
         if user is None:
             return response(403, {'message': 'Finish setting up your account before submitting reports.'})
+        allow_request(username, 'report', [(60, 3), (86400, 20)])
+        # Only the owner may consume a ticket. The model and staff see a separate
+        # snapshot that upload credentials cannot mutate after validation.
+        image_key = Uploads.freeze(username, image_key, os.environ['UPLOAD_BUCKET'], s3)
         # The city that owns the road is where the pin is, not where the reporter lives.
         # If geocoding fails, fall back to the profile; the cleanup job geocodes it later.
         place = geocode(lat, long)
@@ -186,6 +193,10 @@ def handler(event, context):
             # Not a retry, or the old report is gone/not theirs/not REJECTED: save a brand-new report
             report.id = uuid.uuid4()
             report.save()
+    except RateLimitExceeded as error:
+        return response(429, {'message': str(error)})
+    except UploadError as error:
+        return response(error.code, {'message': str(error)})
     except Exception:
         logger.exception('Could not save report')
         return response(503, {'message': 'Reports are temporarily unavailable.'})

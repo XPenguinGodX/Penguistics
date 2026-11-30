@@ -7,11 +7,69 @@ city before returning a five-minute S3 GET URL. The bucket stays private.
 The photo bucket is external to the SAM stack. When deploying, review its existing
 CORS rules and merge the rules in `Backend/s3-cors.json`, preserving any other
 origins still in use. Applying a CORS configuration replaces the previous rules.
-The configuration preserves the existing upload rule and allows photo reads from
+The configuration allows signed POST uploads from the civilian origins and photo reads from
 the sites and localhost ports 5000 (civilian) and 5001 (city). Run Flutter with
 `--web-port=5000` or `--web-port=5001`, respectively.
 CORS permits browser access; it does not grant S3 permissions.
 No bucket changes are applied automatically by the application.
+
+## Upload security and request limits
+
+New uploads use an S3 presigned POST policy with an exact temporary key, exact
+declared image type, five-minute expiry, and a 1–10 MiB file-size condition enforced
+by S3. Flutter also rejects files above 10 MiB before requesting a form.
+`GET /upload` checks the JWT username has a civilian profile, consumes a quota, and
+records a fifteen-minute ticket in PostgreSQL. Browsers can write only
+`PenguinAlbum/Uploads/`; they cannot write the report-photo prefix.
+
+`POST /reports` validates inputs and quotas, locks the upload ticket for the
+authenticated owner, checks expiry and single use, and reads at most 10 MiB.
+It writes a separate `PenguinAlbum/Potholes/` snapshot using `If-None-Match: *`,
+then consumes the ticket. Only this server snapshot is validated and shown to
+staff. Replaying a still-valid S3 form can change temporary bytes, but cannot
+change the frozen report photo. Existing report-photo keys continue to work.
+The validator rejects images above 20 million pixels or 10,000 pixels per side
+before decoding pixels. No caller-supplied reporter identity is trusted.
+
+If submission fails after the ticket was consumed, a retry needs a fresh upload;
+Flutter clears the old upload key on failure and reuploads the selected photo.
+This is single-use submission, not guaranteed request idempotency: after an
+ambiguous network failure, check My Reports before resubmitting. The nightly job
+deletes temporary objects older than 24 hours and prunes expired tickets and
+quota rows. Report photos retain the existing report/orphan cleanup rules.
+
+| Operation | Per account per minute | Per account per UTC day | Whole app per UTC day |
+| --- | ---: | ---: | ---: |
+| Upload form | 5 | 20 | 200 |
+| Report submission | 3 | 20 | 200 |
+| Route generation | 5 | 100 | 500 |
+
+Quota windows use an atomic conditional UPSERT in the existing database, with
+all windows committed or rolled back together. Concurrent Lambda instances share
+these counters. Exhaustion returns 429 before signing uploads, geocoding,
+validation, or routing work. A database failure fails closed with 503.
+Limits count accepted attempts, including attempts that later fail. Daily windows
+reset at midnight UTC. Global limits also constrain multiple-account abuse.
+API Gateway adds default per-route rate/burst settings of 10/20; upload 1/3,
+submission 1/2, routing 0.5/2, and signup cancellation 1/3. Gateway throttling is
+best-effort protection, not a guaranteed cost cap. S3 forms remain reusable until
+expiry and their request fees are not governed by API counters. No new AWS
+service or fixed monthly infrastructure is introduced; extra S3 requests and
+temporary storage still incur usage costs.
+
+Deployment requires review and approval. Schema version 6 creates only the two
+new tables/indexes; it does not drop existing tables. Deploy the backend, apply
+the reviewed bucket CORS configuration, then immediately publish the civilian
+and city builds. The CORS change replaces the old wildcard PUT-upload rule with
+POST for the civilian origins; preserve unrelated rules if the external bucket
+has acquired other consumers. Old open app tabs must reload because the upload
+contract changes from PUT to POST. Old upload requests fail closed.
+
+Before closing this work, smoke-test a normal browser upload/submission/photo
+view, over-limit S3 rejection, another account's ticket, ticket reuse, preserved
+snapshot after a temporary-object overwrite, and HTTP 429 responses against the
+deployed PostgreSQL/S3 stack. The offline concurrency test uses SQLite's matching
+UPSERT/RETURNING semantics and does not replace PostgreSQL integration testing.
 
 A civic pipeline for civilians to report issues on the road, the system will validate the legitimacy of the report, Store it, and display it on the city worker cite with the optimal routes and course of action
 
@@ -184,6 +242,115 @@ in #28.
 As with city hosting, the artifact bucket is retained on stack deletion, while
 the distribution is deleted. Phone and native builds continue using the same
 application source; these resources host only the web build.
+
+## Repair route planner (#25 / #26)
+
+The city home screen's route icon opens a separate planning page. Select confirmed
+or active reports, tap the map (or use its center) for the start, and choose dated
+departures in the device's timezone. The initial departure is one hour ahead.
+Generating compares independently optimized driving routes and recommends the
+shortest successful estimate. An unavailable candidate is shown explicitly and
+excluded from the recommendation. Changing planning inputs removes old results.
+The plan ends at its final repair; arrivals and finish exclude repairs and breaks.
+Planning never updates report statuses.
+
+`POST /city/routes` uses the existing Cognito authorizer and staff/city checks.
+Example request (replace the IDs and dates with eligible, future values):
+
+```json
+{
+  "reportIds": ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"],
+  "start": {"lat": 40.76, "long": -111.89},
+  "departures": ["2026-11-24T09:00:00-07:00", "2026-11-24T10:00:00-07:00"]
+}
+```
+
+Limits: 2–10 unique reports, 1–3 unique departure instants in the next seven days,
+finite WGS84 coordinates, a conservative 200 km bounding-box diagonal, and a
+100 km input-order distance bound (using 111.32 km per angular degree as an upper
+bound). This deliberately restricts the pilot to local plans within the provider's
+documented optimization limits; it can reject some longer plans that would fit
+after reordering. See <https://docs.aws.amazon.com/location/latest/developerguide/routes-quota-usage.html>.
+Completed, dismissed, missing, and other-city reports return the same 404.
+Coordinates for stops come from the database, never caller-supplied stop data.
+The private `CityRoutesFunction` invokes `RouteWorkerFunction`, which runs outside
+the VPC and has only the two Location routing permissions on the regional default
+provider. No NAT gateway, public worker endpoint, or client-side provider key is
+introduced. SDK retries are disabled; three candidates run concurrently with
+bounded connect/read timeouts. Each candidate makes one `OptimizeWaypoints` call
+without a fixed destination, then one `CalculateRoutes` call through the returned
+order, ending at the last report. Maximum six Location requests per generation.
+No routes are cached or stored.
+
+Response: `candidates`, `recommendedIndex`, `comparisonComplete`, `basis`,
+`excludesRepairTime`, `returnsToStart`, `generatedAt`, and `advisories`.
+Successful candidates contain UTC departure/finish, duration in seconds, distance
+in metres, ordered stops with driving-arrival times, and a list of road-geometry
+lines in `[longitude, latitude]` order. Failed candidates contain their departure
+and an error. Failure of all candidates returns 503. The recommendation covers
+only successful candidates and is an estimate, not a guarantee of a global optimum.
+
+UDOT integration uses the published events and current road-weather feeds:
+<https://www.udottraffic.utah.gov/help/endpoint/event> and
+<https://www.udottraffic.utah.gov/help/endpoint/roadconditions>.
+Each successful candidate includes its own `advisories` object, so switching
+departures also switches relevant work windows. The top-level object remains
+the recommended candidate's advisories for compatibility. Notices are proximity
+matches within 500 m of route segments, not confirmed impacts on a repair site.
+Work windows are filtered against driving departure/finish; recurring hours are
+left for staff to verify in the notice. Incidents and road-weather conditions
+are clearly labeled current observations, never predictions for future departures.
+This implementation does not call the separate weather-forecast endpoint.
+
+The private `UdotAdvisoryFunction` reads `${StackName}/udot` from Secrets Manager.
+Create/update that secret using a protected local input or SDK; never put the
+value in parameters, Flutter, source, logs, or a browser request. Only the
+advisory Lambda can read it. The key adds the standard Secrets Manager storage
+charge (about $0.40/month) and small request usage; Lambda/cache storage are
+usage-based. The UDOT API documentation states ten calls per sixty seconds;
+no separate API subscription price is published on that page:
+<https://www.udottraffic.utah.gov/developers/doc>.
+Follow any terms supplied with the approved key when operating beyond this pilot.
+
+The Lambda has concurrency one and uses a single private S3 object at
+`PenguinSystem/Udot/current.json` to retain public feed data and a durable
+last-attempt marker. The marker is written before calling UDOT, allowing at
+most two feed requests per minute across warm/cold starts, including failures.
+Requests use short timeouts and bounded response sizes; cache/storage failure
+prevents external refresh rather than bypassing the rate gate. No credentials
+or credential-bearing URLs are stored in the cache or advisory responses.
+
+The UI displays source, source-update and fetch times, type, description, road,
+work window, recurring-schedule note, and proximity disclaimer. Available,
+no-published-nearby, partial, stale, unavailable, and outside-Utah states are
+explicit. Observation freshness is flagged after one hour for weather or one
+day for events; cached data older than five minutes is also flagged. A missing
+source timestamp is treated as unknown/stale. Truncation and unlocatable records
+degrade availability. Local-street coverage is not guaranteed. No notices never
+means an area is safe or disruption-free. An advisory failure leaves driving
+routes usable. Offline tests cover matching, windows, staleness, deduplication,
+provider failures, credential redaction, and the persistent refresh gate.
+
+November 22, 2026 us-east-1 catalog prices: Advanced waypoint optimization
+$1.50/1,000 requests; Core route calculation $0.50/1,000. A three-departure plan
+would therefore cost about $0.006 in Location usage if those tiers apply. Confirm
+the actual `PricingBucket` in an approved smoke test before load testing; additional
+features or provider limits can change the tier. Pricing categories:
+<https://docs.aws.amazon.com/location/latest/developerguide/routes-pricing.html>.
+
+Local checks:
+
+```powershell
+python -m unittest discover -s Backend/tests
+sam validate --lint --template-file Backend/template.yaml
+```
+
+From `Frontend-City/penguincity`, run `flutter analyze` and `flutter test`.
+Deployment is separate: review the backend change set for the two new Lambdas,
+their roles, and the authenticated route; then build/publish the city app using
+the existing scripts. Before closing the tickets, smoke-test a real open route
+and departure comparison in Edge, verify regional permissions and provider
+geometry/arrival behavior, and review real advisory matches and freshness.
 
 ## Creating city staff accounts
 

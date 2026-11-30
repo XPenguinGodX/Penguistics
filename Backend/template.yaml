@@ -71,6 +71,22 @@ Resources:
     Type: AWS::Serverless::HttpApi
     Properties:
       StageName: '$default'
+      DefaultRouteSettings:
+        ThrottlingRateLimit: 10
+        ThrottlingBurstLimit: 20
+      RouteSettings:
+        'GET /upload':
+          ThrottlingRateLimit: 1
+          ThrottlingBurstLimit: 3
+        'POST /reports':
+          ThrottlingRateLimit: 1
+          ThrottlingBurstLimit: 2
+        'POST /city/routes':
+          ThrottlingRateLimit: 0.5
+          ThrottlingBurstLimit: 2
+        'POST /signup/cancel':
+          ThrottlingRateLimit: 1
+          ThrottlingBurstLimit: 3
       CorsConfiguration:
         AllowOrigins:
           - https://city.penguistics.com
@@ -96,17 +112,31 @@ Resources:
 
   GetUploadFunction:
     Type: AWS::Serverless::Function
+    DependsOn:
+      - DatabaseInitializer
     Properties:
-      CodeUri: scripts/
-      Handler: get_upload.handler
+      CodeUri: .
+      Handler: scripts.get_upload.handler
+      VpcConfig:
+        SecurityGroupIds:
+          - !Ref LambdaSecurityGroup
+        SubnetIds:
+          - !Ref PrivateSubnetA
+          - !Ref PrivateSubnetB
       Environment:
         Variables:
           UPLOAD_BUCKET: !Ref UploadBucketName
+          DB_HOST: !GetAtt PostgresDatabase.Endpoint.Address
+          DB_PORT: !GetAtt PostgresDatabase.Endpoint.Port
+          DB_NAME: penguistics
+          DB_SECRET_ARN: !GetAtt PostgresDatabase.MasterUserSecret.SecretArn
       Policies:
+        - AWSSecretsManagerGetSecretValuePolicy:
+            SecretArn: !GetAtt PostgresDatabase.MasterUserSecret.SecretArn
         - Statement:
             - Effect: Allow
               Action: s3:PutObject
-              Resource: !Sub 'arn:${AWS::Partition}:s3:::${UploadBucketName}/PenguinAlbum/Potholes/*'
+              Resource: !Sub 'arn:${AWS::Partition}:s3:::${UploadBucketName}/PenguinAlbum/Uploads/*'
       Events:
         GetUploadUrl:
           Type: HttpApi
@@ -382,7 +412,7 @@ Resources:
     Properties:
       ServiceToken: !GetAtt DatabaseInitFunction.Arn
       # Bump this whenever InitialScheme.sql changes so CloudFormation reruns it
-      SchemaVersion: '5'
+      SchemaVersion: '6'
 
   ReportCleanupFunction:
     Type: AWS::Serverless::Function
@@ -415,14 +445,18 @@ Resources:
         - Statement:
             - Effect: Allow
               Action: s3:DeleteObject
-              Resource: !Sub 'arn:${AWS::Partition}:s3:::${UploadBucketName}/PenguinAlbum/Potholes/*'
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:s3:::${UploadBucketName}/PenguinAlbum/Potholes/*'
+                - !Sub 'arn:${AWS::Partition}:s3:::${UploadBucketName}/PenguinAlbum/Uploads/*'
             # Lists uploaded images to find ones no report points to
             - Effect: Allow
               Action: s3:ListBucket
               Resource: !Sub 'arn:${AWS::Partition}:s3:::${UploadBucketName}'
               Condition:
                 StringLike:
-                  's3:prefix': 'PenguinAlbum/Potholes/*'
+                  's3:prefix':
+                    - 'PenguinAlbum/Potholes/*'
+                    - 'PenguinAlbum/Uploads/*'
         - LambdaInvokePolicy:
             FunctionName: !Ref ValidateImageFunction
       Events:
@@ -502,6 +536,7 @@ Resources:
     Properties:
       CodeUri: .
       Handler: scripts.process_report.handler
+      Timeout: 29
       VpcConfig:
         SecurityGroupIds:
           - !Ref LambdaSecurityGroup
@@ -526,6 +561,12 @@ Resources:
             FunctionName: !Ref GeocodeFunction
         # A retried report deletes the photo it replaced
         - Statement:
+            - Effect: Allow
+              Action: s3:GetObject
+              Resource: !Sub 'arn:${AWS::Partition}:s3:::${UploadBucketName}/PenguinAlbum/Uploads/*'
+            - Effect: Allow
+              Action: s3:PutObject
+              Resource: !Sub 'arn:${AWS::Partition}:s3:::${UploadBucketName}/PenguinAlbum/Potholes/*'
             - Effect: Allow
               Action: s3:DeleteObject
               Resource: !Sub 'arn:${AWS::Partition}:s3:::${UploadBucketName}/PenguinAlbum/Potholes/*'
@@ -640,6 +681,88 @@ Resources:
             ApiId: !Ref PenguisticsApi
             Path: /profile
             Method: PUT
+            Auth:
+              Authorizer: UploadUserAuthorizer
+
+  UdotAdvisoryFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: scripts.udot_feed.handler
+      Timeout: 9
+      ReservedConcurrentExecutions: 1
+      Environment:
+        Variables:
+          UPLOAD_BUCKET: !Ref UploadBucketName
+          UDOT_SECRET_NAME: !Sub '${AWS::StackName}/udot'
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: secretsmanager:GetSecretValue
+              Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${AWS::StackName}/udot-??????'
+            - Effect: Allow
+              Action:
+                - s3:GetObject
+                - s3:PutObject
+              Resource: !Sub 'arn:${AWS::Partition}:s3:::${UploadBucketName}/PenguinSystem/Udot/current.json'
+            # Lets GetObject return NoSuchKey on the very first refresh.
+            - Effect: Allow
+              Action: s3:ListBucket
+              Resource: !Sub 'arn:${AWS::Partition}:s3:::${UploadBucketName}'
+
+  RouteWorkerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: scripts.route_worker.handler
+      Timeout: 24
+      Environment:
+        Variables:
+          UDOT_FUNCTION_NAME: !Ref UdotAdvisoryFunction
+      # Outside the VPC: reaches the public Location API without adding a NAT gateway.
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref UdotAdvisoryFunction
+        - Statement:
+            - Effect: Allow
+              Action:
+                - geo-routes:OptimizeWaypoints
+                - geo-routes:CalculateRoutes
+              Resource: !Sub 'arn:${AWS::Partition}:geo-routes:${AWS::Region}::provider/default'
+
+  CityRoutesFunction:
+    Type: AWS::Serverless::Function
+    DependsOn:
+      - DatabaseInitializer
+    Properties:
+      CodeUri: .
+      Handler: scripts.city_routes.handler
+      Timeout: 29
+      VpcConfig:
+        SecurityGroupIds:
+          - !Ref LambdaSecurityGroup
+        SubnetIds:
+          - !Ref PrivateSubnetA
+          - !Ref PrivateSubnetB
+      Environment:
+        Variables:
+          DB_HOST: !GetAtt PostgresDatabase.Endpoint.Address
+          DB_PORT: !GetAtt PostgresDatabase.Endpoint.Port
+          DB_NAME: penguistics
+          DB_SECRET_ARN: !GetAtt PostgresDatabase.MasterUserSecret.SecretArn
+          ROUTING_FUNCTION_NAME: !Ref RouteWorkerFunction
+      Policies:
+        - AWSSecretsManagerGetSecretValuePolicy:
+            SecretArn: !GetAtt PostgresDatabase.MasterUserSecret.SecretArn
+        - LambdaInvokePolicy:
+            FunctionName: !Ref RouteWorkerFunction
+      Events:
+        PlanCityRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref PenguisticsApi
+            Path: /city/routes
+            Method: POST
             Auth:
               Authorizer: UploadUserAuthorizer
 

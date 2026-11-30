@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import re
 from pathlib import Path
 import runpy
 import sys
@@ -11,7 +12,18 @@ import uuid
 from unittest.mock import Mock, patch
 
 BACKEND = Path(__file__).resolve().parents[1]
-IMAGE_KEY = f"PenguinAlbum/Potholes/{uuid.uuid4()}.jpg"
+IMAGE_KEY = f"PenguinAlbum/Uploads/{uuid.uuid4()}.jpg"
+FINAL_KEY = IMAGE_KEY.replace('/Uploads/', '/Potholes/')
+
+
+class FakeRateLimitExceeded(Exception):
+    pass
+
+
+class FakeUploadError(Exception):
+    def __init__(self, message, code=400):
+        super().__init__(message)
+        self.code = code
 
 
 class FakeBotoCoreError(Exception):
@@ -60,10 +72,19 @@ class ProcessReportTests(unittest.TestCase):
         reports.Report = self.Report
         users = types.ModuleType("models.Users")
         users.User = self.User
+        security = types.ModuleType('models.Security')
+        security.allow_request = self.allow_request = Mock()
+        security.RateLimitExceeded = FakeRateLimitExceeded
+        uploads = types.ModuleType('models.Uploads')
+        uploads.Uploads = self.Uploads = Mock()
+        self.Uploads.freeze.return_value = FINAL_KEY
+        uploads.UploadError = FakeUploadError
+        uploads.UPLOAD_KEY = re.compile(r'PenguinAlbum/Uploads/[0-9a-f-]{36}\.(jpg|png|webp)')
         self.handler = load_handler("process_report.py", {
             "boto3": boto3, "botocore": types.ModuleType("botocore"), "botocore.exceptions": errors,
             "botocore.config": config,
-            "models": types.ModuleType("models"), "models.Reports": reports, "models.Users": users})
+            "models": types.ModuleType("models"), "models.Reports": reports, "models.Users": users,
+            'models.Security': security, 'models.Uploads': uploads})
         self.environment = patch.dict(os.environ, {"VALIDATOR_FUNCTION_NAME": "test-validator",
                                                    "GEOCODER_FUNCTION_NAME": "test-geocoder",
                                                    "UPLOAD_BUCKET": "test-bucket"})
@@ -103,7 +124,23 @@ class ProcessReportTests(unittest.TestCase):
         self.report.retry_rejected.assert_not_called()
         self.validator_invoke.assert_called_once_with(
             FunctionName="test-validator", InvocationType="Event",
-            Payload=json.dumps({"report_id": str(self.report.id), "image_key": IMAGE_KEY}))
+            Payload=json.dumps({"report_id": str(self.report.id), "image_key": FINAL_KEY}))
+        self.Uploads.freeze.assert_called_once_with('alice', IMAGE_KEY, 'test-bucket', self.s3)
+
+    def test_quota_denial_makes_no_paid_provider_calls_or_report(self):
+        self.allow_request.side_effect = FakeRateLimitExceeded('Too many requests')
+        self.assertEqual(self.invoke()['statusCode'], 429)
+        self.Uploads.freeze.assert_not_called()
+        self.lambda_client.invoke.assert_not_called()
+        self.report.save.assert_not_called()
+
+    def test_foreign_consumed_or_expired_upload_stops_before_geocoding(self):
+        for code in [404, 409]:
+            with self.subTest(code=code):
+                self.Uploads.freeze.side_effect = FakeUploadError('Fresh upload required', code)
+                self.assertEqual(self.invoke()['statusCode'], code)
+        self.lambda_client.invoke.assert_not_called()
+        self.report.save.assert_not_called()
 
     def test_username_comes_from_token_not_body(self):
         self.invoke()

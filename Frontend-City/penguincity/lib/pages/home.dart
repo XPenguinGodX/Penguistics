@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:penguincity/pages/city_stats.dart';
 import 'package:penguincity/pages/city_report_map.dart';
+import 'package:penguincity/pages/route_planner.dart';
 import 'package:penguin_shared/penguin_shared.dart';
 import 'package:penguincity/services/auth_session.dart';
 import 'package:penguincity/services/city_reports.dart';
@@ -95,6 +96,18 @@ class _HomeState extends State<Home> {
       appBar: AppBar(
         title: const Text('Penguistics City'),
         actions: [
+          IconButton(
+            tooltip: 'Plan repair route',
+            icon: const Icon(Icons.route),
+            onPressed: data == null || _loading
+                ? null
+                : () => Navigator.push(
+                    context,
+                    MaterialPageRoute<void>(
+                      builder: (_) => RoutePlanner(reports: data.reports),
+                    ),
+                  ),
+          ),
           IconButton(
             tooltip: 'City statistics',
             icon: const Icon(Icons.insights),

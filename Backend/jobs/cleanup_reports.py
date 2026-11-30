@@ -8,6 +8,8 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from models.Reports import Report
+from models.Uploads import Uploads
+from models.Security import purge_limits
 
 s3 = boto3.client('s3')
 lambda_client = boto3.client('lambda')
@@ -21,6 +23,7 @@ PENDING_RERUN_HOURS = 24
 # Upload URLs expire after 5 minutes, so a day-old image no report points to was abandoned
 ORPHAN_AGE_HOURS = 24
 IMAGE_PREFIX = 'PenguinAlbum/Potholes/'
+STAGING_PREFIX = 'PenguinAlbum/Uploads/'
 S3_DELETE_BATCH = 1000
 # Reports geocoded per nightly run; the first run after schema v4 backfills old reports this many at a time
 GEOCODE_BATCH = 200
@@ -31,7 +34,7 @@ GEOCODE_TIME_RESERVE_MS = 10_000
 
 
 def delete_images(bucket, image_paths):
-    keys = [path for path in image_paths if path and path.startswith(IMAGE_PREFIX)]
+    keys = [path for path in image_paths if path and path.startswith((IMAGE_PREFIX, STAGING_PREFIX))]
     for start in range(0, len(keys), S3_DELETE_BATCH):
         batch = keys[start:start + S3_DELETE_BATCH]
         try:
@@ -76,6 +79,17 @@ def rerun_validation(function_name, reports):
         except (BotoCoreError, ClientError):
             logger.exception('Could not rerun validation for report %s', report.id)
     return rerun
+
+
+def delete_staged_images(bucket):
+    """Temporary upload URLs expire in five minutes; retain staged bytes at most a day."""
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+    try:
+        for page in s3.get_paginator('list_objects_v2').paginate(Bucket=bucket, Prefix=STAGING_PREFIX):
+            delete_images(bucket, [item['Key'] for item in page.get('Contents', [])
+                if item['Key'].startswith(STAGING_PREFIX) and item['LastModified'] < cutoff])
+    except (BotoCoreError, ClientError):
+        logger.exception('Could not clean up staged images')
 
 
 def lookup_place(function_name, lat, long):
@@ -140,6 +154,10 @@ def handler(event, context):
             logger.error('UPLOAD_BUCKET is not configured; %d images were not deleted', len(deleted_paths))
 
     orphans = delete_orphan_images(bucket) if bucket else 0
+    if bucket:
+        delete_staged_images(bucket)
+    Uploads.purge()
+    purge_limits()
 
     rerun = 0
     if validator:

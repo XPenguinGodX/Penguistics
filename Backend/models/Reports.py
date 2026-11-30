@@ -364,6 +364,23 @@ class Report:
             cursor.close()
 
     @classmethod
+    def get_city_route_stops(cls, city: str, state: str, report_ids: list[str]) -> list[dict]:
+        """Select only requested eligible stops, with the same city scope as the map."""
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        try:
+            cursor.execute(
+                """SELECT id, title, lat, long FROM reports
+                WHERE lower(trim(state)) = lower(trim(%s))
+                  AND lower(trim(city)) = lower(trim(%s))
+                  AND status IN ('CONFIRMED', 'ACTIVE')
+                  AND id = ANY(%s::uuid[]);""", (state, city, report_ids))
+            return [{'id': str(row[0]), 'title': row[1], 'lat': float(row[2]),
+                     'long': float(row[3])} for row in cursor.fetchall()]
+        finally:
+            cursor.close()
+
+    @classmethod
     def get_city_summaries(cls, city: str, state: str, statuses: list[str], limit: int = 1000) -> list[dict]:
         """Fetch one city's reports with the given statuses, newest first, for the city map.
 

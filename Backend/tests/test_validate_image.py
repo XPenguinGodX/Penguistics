@@ -121,6 +121,13 @@ class ValidateImageTests(unittest.TestCase):
         self.s3.get_object.side_effect = lambda **_: {"Body": io.BytesIO(b"\0" * (10 * 1024 * 1024 + 1))}
         self.assertEqual(self.invoke()["status"], "REJECTED")
 
+    def test_extreme_dimensions_are_rejected_before_decoding_pixels(self):
+        for width, height in [(10001, 1), (6000, 4000)]:
+            with self.subTest(width=width, height=height), patch('PIL.Image.open',
+                    return_value=Mock(format='JPEG', width=width, height=height)):
+                self.assertEqual(self.invoke()['status'], 'REJECTED')
+        self.s3.download_file.assert_not_called()
+
     def test_paths_outside_upload_folder_are_never_read(self):
         self.report.imagepath = "PenguinThirdEyeMkI.onnx"
         self.assertEqual(self.invoke()["status"], "REJECTED")

@@ -28,19 +28,30 @@ void main() {
             jsonEncode({
               'url':
                   'https://test-bucket.s3.amazonaws.com/image?signature=test',
-              'key': 'PenguinAlbum/Potholes/test-image',
-              'method': 'PUT',
-              'headers': {'Content-Type': entry.key},
+              'key': 'PenguinAlbum/Uploads/test-image',
+              'method': 'POST',
+              'fields': {
+                'Content-Type': entry.key,
+                'key': 'PenguinAlbum/Uploads/test-image',
+                'policy': 'signed-policy',
+              },
               'expiresIn': 300,
             }),
             200,
           );
         }
-        expect(request.method, 'PUT');
-        expect(request.headers['Content-Type'], entry.key);
+        expect(request.method, 'POST');
+        expect(
+          request.headers['Content-Type'],
+          startsWith('multipart/form-data; boundary='),
+        );
         expect(request.headers.containsKey('Authorization'), isFalse);
-        expect(request.bodyBytes, orderedEquals(entry.value));
-        return http.Response('', 200);
+        final form = latin1.decode(request.bodyBytes);
+        expect(form, contains('name="Content-Type"\r\n\r\n${entry.key}'));
+        expect(form, contains('name="policy"\r\n\r\nsigned-policy'));
+        expect(form, contains('name="file"; filename="photo"'));
+        expect(form, contains(latin1.decode(entry.value)));
+        return http.Response('', 204);
       });
       final service = ImageUploadService(
         baseUrl: 'https://api.example.com/dev/',
@@ -49,7 +60,7 @@ void main() {
       addTearDown(service.close);
       expect(
         await service.upload(entry.value, accessToken: 'test-token'),
-        'PenguinAlbum/Potholes/test-image',
+        'PenguinAlbum/Uploads/test-image',
       );
       expect(requests, hasLength(2));
     }
@@ -82,8 +93,8 @@ void main() {
           jsonEncode({
             'url': 'https://test-bucket.s3.amazonaws.com/image',
             'key': 'test-image',
-            'method': 'PUT',
-            'headers': {'Content-Type': 'image/png'},
+            'method': 'POST',
+            'fields': {'Content-Type': 'image/png', 'key': 'test-image'},
           }),
           200,
         );
@@ -101,13 +112,13 @@ void main() {
     final service = ImageUploadService(
       baseUrl: 'https://api.example.com',
       client: MockClient((request) async {
-        if (request.method == 'PUT') return http.Response('AccessDenied', 403);
+        if (request.method == 'POST') return http.Response('AccessDenied', 403);
         return http.Response(
           jsonEncode({
             'url': 'https://test-bucket.s3.amazonaws.com/image',
             'key': 'test-image',
-            'method': 'PUT',
-            'headers': {'Content-Type': 'image/jpeg'},
+            'method': 'POST',
+            'fields': {'Content-Type': 'image/jpeg', 'key': 'test-image'},
           }),
           200,
         );
@@ -137,5 +148,29 @@ void main() {
       throwsException,
     );
     await expectLater(service.upload(jpeg, accessToken: ''), throwsException);
+    await expectLater(
+      service.upload(Uint8List(10 * 1024 * 1024 + 1), accessToken: 'token'),
+      throwsException,
+    );
+  });
+
+  test('quota response stops before uploading to S3', () async {
+    var calls = 0;
+    final service = ImageUploadService(
+      baseUrl: 'https://api.example.com',
+      client: MockClient((_) async {
+        calls++;
+        return http.Response(
+          '{"message":"Too many requests. Please wait."}',
+          429,
+        );
+      }),
+    );
+    addTearDown(service.close);
+    await expectLater(
+      service.upload(jpeg, accessToken: 'token'),
+      throwsException,
+    );
+    expect(calls, 1);
   });
 }

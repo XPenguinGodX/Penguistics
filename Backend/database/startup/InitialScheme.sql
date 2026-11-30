@@ -96,3 +96,24 @@ CREATE INDEX IF NOT EXISTS reports_city_lookup_idx
 -- IF NOT EXISTS makes it safe to rerun. Nothing below may use 'DISMISSED': a new enum value
 -- can't be used in the same transaction that adds it, and this whole script is one transaction.
 ALTER TYPE status ADD VALUE IF NOT EXISTS 'DISMISSED';
+
+-- v6: temporary uploads belong to one civilian and are consumed at most once.
+CREATE TABLE IF NOT EXISTS upload_tickets (
+    image_key VARCHAR(500) PRIMARY KEY,
+    username VARCHAR(100) NOT NULL REFERENCES users(username),
+    content_type VARCHAR(32) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at TIMESTAMPTZ NOT NULL,
+    consumed_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS upload_tickets_expiry_idx ON upload_tickets (expires_at);
+
+CREATE TABLE IF NOT EXISTS request_limits (
+    subject CHAR(64) NOT NULL,
+    action VARCHAR(32) NOT NULL,
+    window_seconds INTEGER NOT NULL,
+    window_start BIGINT NOT NULL,
+    used INTEGER NOT NULL,
+    PRIMARY KEY (subject, action, window_seconds, window_start)
+);
+CREATE INDEX IF NOT EXISTS request_limits_expiry_idx ON request_limits (window_start);

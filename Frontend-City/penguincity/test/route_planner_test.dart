@@ -1,0 +1,226 @@
+import 'dart:async';
+import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:penguincity/pages/route_planner.dart';
+import 'package:penguincity/services/city_reports.dart';
+import 'package:penguincity/services/city_routes.dart';
+
+void main() {
+  testWidgets(
+    'UDOT notices show source, current-observation label, and stale warning',
+    (tester) async {
+      tester.view.physicalSize = const Size(1600, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final stamp = DateTime.now().toUtc().toIso8601String();
+      final advisories = {
+        'status': 'partial',
+        'message': 'Some feed data is unavailable.',
+        'fetchedAt': stamp,
+        'sourceUrl': 'https://www.udottraffic.utah.gov/',
+        'items': [
+          {
+            'road': 'State Street',
+            'type': 'weather',
+            'description': 'Road: icy',
+            'timing': 'current_observation',
+            'source': 'UDOT Traffic',
+            'sourceUpdatedAt': stamp,
+            'fetchedAt': stamp,
+            'stale': true,
+            'match': 'Within 500 m; effect on repair site is unconfirmed.',
+          },
+        ],
+      };
+      await tester.pumpWidget(
+        MaterialApp(
+          home: RoutePlanner(
+            reports: const [
+              CityReport('one', 'Alpha', 'ACTIVE', 40.75, -111.89),
+              CityReport('two', 'Beta', 'ACTIVE', 40.76, -111.88),
+            ],
+            generate: (_, _, _, _) async => {
+              'recommendedIndex': 0,
+              'comparisonComplete': true,
+              'basis': 'Driving estimates.',
+              'advisories': advisories,
+              'candidates': [
+                {
+                  'departure': stamp,
+                  'durationSeconds': 120,
+                  'distanceMeters': 1000,
+                  'geometry': <List<List<double>>>[],
+                  'stops': [],
+                  'advisories': advisories,
+                },
+              ],
+            },
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.tap(find.text('Select active reports (up to 10)'));
+      await tester.tap(find.text('Use map center as start'));
+      await tester.pump();
+      await tester.tap(find.text('Generate route'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('Source: UDOT Traffic'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('Road: icy'), findsOneWidget);
+      expect(
+        find.text('Current observation; not a prediction for your departure.'),
+        findsOneWidget,
+      );
+      expect(
+        find.text(
+          'Stale or unknown freshness. Verify before relying on this notice.',
+        ),
+        findsOneWidget,
+      );
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  test(
+    'route service sends authenticated UTC inputs and reports stale selection',
+    () async {
+      final service = CityRouteService(
+        baseUrl: 'https://example.com/',
+        client: MockClient((request) async {
+          expect(request.url.path, '/city/routes');
+          expect(request.headers['Authorization'], 'Bearer staff');
+          final body = jsonDecode(request.body) as Map;
+          expect(body['reportIds'], ['one', 'two']);
+          expect(body['start'], {'lat': 40.0, 'long': -111.0});
+          expect((body['departures'] as List).first, endsWith('Z'));
+          return http.Response('{}', 404);
+        }),
+      );
+      addTearDown(service.close);
+      await expectLater(
+        service.generate(
+          token: 'staff',
+          reportIds: ['one', 'two'],
+          latitude: 40,
+          longitude: -111,
+          departures: [DateTime(2026, 11, 23, 9)],
+        ),
+        throwsA(isA<RouteException>()),
+      );
+    },
+  );
+
+  testWidgets(
+    'planner selects eligible reports, prevents duplicate calls, switches candidates and clears stale results',
+    (tester) async {
+      tester.view.physicalSize = const Size(1600, 1400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final pending = Completer<Map<String, dynamic>>();
+      var calls = 0;
+      final departure = DateTime.now()
+          .add(const Duration(hours: 1))
+          .toUtc()
+          .toIso8601String();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: RoutePlanner(
+            reports: const [
+              CityReport('one', 'Alpha', 'ACTIVE', 40.75, -111.89),
+              CityReport('two', 'Beta', 'ACTIVE', 40.76, -111.88),
+              CityReport(
+                'done',
+                'Completed report',
+                'COMPLETED',
+                40.77,
+                -111.87,
+              ),
+            ],
+            generate: (ids, lat, lon, departures) {
+              calls++;
+              expect(ids, ['one', 'two']);
+              expect(departures, hasLength(1));
+              return pending.future;
+            },
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('Completed report'), findsNothing);
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, 'Generate route'),
+            )
+            .onPressed,
+        isNull,
+      );
+      await tester.tap(find.text('Select active reports (up to 10)'));
+      await tester.tap(find.text('Use map center as start'));
+      await tester.pump();
+      await tester.tap(find.text('Generate route'));
+      await tester.pump();
+      expect(calls, 1);
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, 'Generating…'),
+            )
+            .onPressed,
+        isNull,
+      );
+      Map<String, dynamic> candidate(int seconds, String title) => {
+        'departure': departure,
+        'durationSeconds': seconds,
+        'distanceMeters': 1500,
+        'geometry': <List<List<double>>>[],
+        'stops': [
+          {
+            'id': 'one',
+            'title': title,
+            'lat': 40.75,
+            'long': -111.89,
+            'arrival': departure,
+          },
+        ],
+      };
+      pending.complete({
+        'candidates': [
+          candidate(120, 'Recommended stop'),
+          candidate(240, 'Alternative stop'),
+        ],
+        'recommendedIndex': 0,
+        'comparisonComplete': false,
+        'basis': 'Each departure is independently optimized.',
+        'advisories': {
+          'status': 'not_configured',
+          'items': [],
+          'message': 'Advisories are not connected.',
+        },
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('Recommended stop'), findsOneWidget);
+      expect(find.text('Advisories are not connected.'), findsOneWidget);
+      expect(
+        find.textContaining('Some departures could not be evaluated'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('4 min • 1.5 km'));
+      await tester.pump();
+      expect(find.text('Alternative stop'), findsOneWidget);
+      await tester.tap(find.text('Select active reports (up to 10)'));
+      await tester.pump();
+      expect(find.text('Alternative stop'), findsNothing);
+      expect(find.text('Things to be aware of'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+}

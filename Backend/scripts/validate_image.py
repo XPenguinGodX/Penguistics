@@ -15,6 +15,8 @@ logger = logging.getLogger(__name__)
 
 IMAGE_PREFIX = 'PenguinAlbum/Potholes/'
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
+MAX_IMAGE_PIXELS = 20_000_000
+MAX_IMAGE_DIMENSION = 10_000
 IMAGE_FORMATS = {'JPEG', 'PNG', 'WEBP'}
 MODEL_PATH = '/tmp/PenguinThirdEye.onnx'
 
@@ -41,12 +43,19 @@ def load_photo(bucket, key):
             return None
         raise
 
-    data = body.read(MAX_IMAGE_BYTES + 1)
+    try:
+        data = body.read(MAX_IMAGE_BYTES + 1)
+    finally:
+        body.close()
     if len(data) > MAX_IMAGE_BYTES:
         return None
     try:
         photo = Image.open(io.BytesIO(data))
         if photo.format not in IMAGE_FORMATS:
+            return None
+        if (not 0 < photo.width <= MAX_IMAGE_DIMENSION or
+                not 0 < photo.height <= MAX_IMAGE_DIMENSION or
+                photo.width * photo.height > MAX_IMAGE_PIXELS):
             return None
         return ImageOps.exif_transpose(photo).convert('RGB')
     except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):

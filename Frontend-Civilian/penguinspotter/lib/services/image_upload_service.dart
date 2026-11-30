@@ -14,6 +14,9 @@ class ImageUploadService {
   final http.Client _client;
 
   Future<String> upload(Uint8List bytes, {required String accessToken}) async {
+    if (bytes.isEmpty || bytes.length > 10 * 1024 * 1024) {
+      throw const ApiException('Choose an image no larger than 10 MB.');
+    }
     final contentType = _contentType(bytes);
     final endpoint = apiEndpoint(
       baseUrl,
@@ -35,14 +38,15 @@ class ImageUploadService {
     final decoded = decodeJsonObject(instructions);
     final url = decoded['url'];
     final key = decoded['key'];
-    final headers = decoded['headers'];
+    final fields = decoded['fields'];
     if (url is! String ||
         key is! String ||
         key.isEmpty ||
-        decoded['method'] != 'PUT' ||
-        headers is! Map<String, dynamic> ||
-        headers['Content-Type'] != contentType ||
-        headers.values.any((value) => value is! String)) {
+        decoded['method'] != 'POST' ||
+        fields is! Map<String, dynamic> ||
+        fields['key'] != key ||
+        fields['Content-Type'] != contentType ||
+        fields.values.any((value) => value is! String)) {
       throw const FormatException('Incomplete upload instructions.');
     }
     final uploadUrl = Uri.tryParse(url);
@@ -51,9 +55,18 @@ class ImageUploadService {
         !uploadUrl.hasAuthority) {
       throw const FormatException('Invalid S3 upload URL.');
     }
-    final result = await _client
-        .put(uploadUrl, headers: Map<String, String>.from(headers), body: bytes)
+    final request = http.MultipartRequest('POST', uploadUrl)
+      ..fields.addAll(Map<String, String>.from(fields))
+      ..files.add(
+        http.MultipartFile.fromBytes('file', bytes, filename: 'photo'),
+      );
+    // The Cognito bearer token goes only to our API, never to S3.
+    final streamed = await _client
+        .send(request)
         .timeout(const Duration(seconds: 60));
+    final result = await http.Response.fromStream(
+      streamed,
+    ).timeout(const Duration(seconds: 20));
     if (result.statusCode < 200 || result.statusCode >= 300) {
       throw ApiException(
         'The photo upload failed (HTTP ${result.statusCode}). Please retry.',

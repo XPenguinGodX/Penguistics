@@ -49,7 +49,8 @@ class ReportSummary {
   final double longitude;
   final double? confidence; // 0 to 1; null until validation finishes
   final DateTime? createdAt;
-  final String locationSource; // 'ONSITE' (phone GPS) or 'REMOTE' (placed on the map)
+  final String
+  locationSource; // 'ONSITE' (phone GPS) or 'REMOTE' (placed on the map)
 }
 
 class ReportService {
@@ -96,7 +97,7 @@ class ReportService {
             'device_long': ?deviceLongitude,
           }),
         )
-        .timeout(const Duration(seconds: 20));
+        .timeout(const Duration(seconds: 35));
     if (response.statusCode != 202) {
       throw ApiException(
         apiErrorMessage(response, 'Could not submit the report'),
@@ -118,7 +119,9 @@ class ReportService {
         )
         .timeout(const Duration(seconds: 20));
     if (response.statusCode != 200) {
-      throw ApiException(apiErrorMessage(response, 'Could not check the report'));
+      throw ApiException(
+        apiErrorMessage(response, 'Could not check the report'),
+      );
     }
     final status = decodeJsonObject(response)['status'];
     if (status is! String) {

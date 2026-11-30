@@ -48,10 +48,14 @@ class CleanupReportsTests(unittest.TestCase):
         config.Config = Mock()
         reports = types.ModuleType("models.Reports")
         reports.Report = self.Report
+        uploads = types.ModuleType('models.Uploads')
+        uploads.Uploads = self.Uploads = Mock()
+        security = types.ModuleType('models.Security')
+        security.purge_limits = self.purge_limits = Mock()
         modules = {"boto3": boto3, "botocore": types.ModuleType("botocore"),
                    "botocore.exceptions": errors, "botocore.config": config,
                    "models": types.ModuleType("models"),
-                   "models.Reports": reports}
+                   "models.Reports": reports, 'models.Uploads': uploads, 'models.Security': security}
         with patch.dict(sys.modules, modules):
             path = Path(__file__).resolve().parents[1] / "jobs" / "cleanup_reports.py"
             self.handler = runpy.run_path(str(path))["handler"]
@@ -137,7 +141,8 @@ class CleanupReportsTests(unittest.TestCase):
 
         self.assertEqual(self.handler({}, None)["orphans"], 1)
 
-        self.paginator.paginate.assert_called_once_with(Bucket="test-bucket", Prefix="PenguinAlbum/Potholes/")
+        self.paginator.paginate.assert_any_call(Bucket="test-bucket", Prefix="PenguinAlbum/Potholes/")
+        self.paginator.paginate.assert_any_call(Bucket="test-bucket", Prefix="PenguinAlbum/Uploads/")
         # A fresh upload may still be on its way to becoming a report, so it is not even checked
         self.Report.find_image_paths.assert_called_once_with(
             ["PenguinAlbum/Potholes/orphan.jpg", "PenguinAlbum/Potholes/kept.jpg"])

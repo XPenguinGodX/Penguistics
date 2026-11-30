@@ -5,12 +5,14 @@ import 'package:image_picker/image_picker.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:penguin/pages/location_picker.dart';
 import 'package:penguin/services/auth_session.dart';
+import 'package:penguin/services/location_service.dart';
 import 'package:penguin/services/image_upload_service.dart';
 import 'package:penguin/services/report_service.dart';
 import 'package:penguin_shared/penguin_shared.dart';
 
 class Report extends StatefulWidget {
-  const Report({super.key});
+  const Report({super.key, this.loadLocation});
+  final Future<Position> Function()? loadLocation;
 
   @override
   State<Report> createState() => _ReportState();
@@ -32,6 +34,10 @@ class _ReportState extends State<Report> {
   // Where the phone is (always needed, even for a remote report)
   double? _latitude;
   double? _longitude;
+  double? _accuracy;
+  DateTime? _locationTime;
+  String? _locationError;
+  bool _isLocating = false;
   // Set when the user placed the pin on the map; null means "use my GPS"
   LatLng? _remoteLocation;
   bool _isSubmitting = false;
@@ -62,15 +68,36 @@ class _ReportState extends State<Report> {
   }
 
   Future<void> _fetchLocation() async {
+    if (_isLocating || _isSubmitting) return;
+    setState(() {
+      _isLocating = true;
+      _locationError = null;
+    });
     try {
-      final position = await Geolocator.getCurrentPosition();
+      final position =
+          await (widget.loadLocation?.call() ?? LocationService().current());
       if (mounted) {
         setState(() {
           _latitude = position.latitude;
           _longitude = position.longitude;
+          _accuracy = position.accuracy;
+          _locationTime = position.timestamp;
         });
       }
-    } catch (_) {}
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _latitude = _longitude = null;
+          _accuracy = null;
+          _locationTime = null;
+          _locationError = error is LocationFailure
+              ? error.message
+              : 'Could not find your location. Retry location.';
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _isLocating = false);
+    }
   }
 
   /// Opens the map picker. Keeps the current choice if the user backs out.
@@ -168,6 +195,8 @@ class _ReportState extends State<Report> {
   String _statusMessage(String status) {
     switch (status) {
       case 'CONFIRMED':
+      case 'ACTIVE':
+      case 'COMPLETED':
         return 'Report confirmed. Thank you!';
       case 'REJECTED':
         return 'We could not spot road damage in this photo. Take a new, clearer photo to try again.';
@@ -177,13 +206,16 @@ class _ReportState extends State<Report> {
   }
 
   PenguinTone _statusTone(String status) => switch (status) {
-    'CONFIRMED' => PenguinTone.success,
+    'CONFIRMED' || 'ACTIVE' || 'COMPLETED' => PenguinTone.success,
     'REJECTED' => PenguinTone.warning,
     _ => PenguinTone.info,
   };
 
   Future<void> submitReport() async {
-    if (_isSubmitting || _isPickingPhoto || _reportStatus == 'CONFIRMED') {
+    if (_isSubmitting ||
+        _isPickingPhoto ||
+        _isLocating ||
+        _reportStatus == 'CONFIRMED') {
       return;
     }
     if (title.text.trim().isEmpty || description.text.trim().isEmpty) {
@@ -204,12 +236,17 @@ class _ReportState extends State<Report> {
       return;
     }
 
+    if (_locationTime == null ||
+        DateTime.now().difference(_locationTime!) >
+            const Duration(minutes: 2)) {
+      await _fetchLocation();
+      if (!mounted) return;
+    }
     if (_latitude == null || _longitude == null) {
       showPenguinSnack(
         context,
-        'Waiting for your GPS location. Try again shortly.',
+        _locationError ?? 'Waiting for your location. Try again shortly.',
       );
-      _fetchLocation();
       return;
     }
 
@@ -234,8 +271,30 @@ class _ReportState extends State<Report> {
         // A rejected report keeps its image; a new attempt uploads a fresh one
         if (result.status == 'REJECTED') _uploadedImageKey = null;
       });
+      if (const {
+        'CONFIRMED',
+        'ACTIVE',
+        'COMPLETED',
+        'PENDING',
+      }.contains(result.status)) {
+        // The app-level messenger keeps this confirmation visible on the home
+        // map. Popping also lets Home refresh the user's report pins.
+        showPenguinSnack(
+          context,
+          _statusMessage(result.status),
+          tone: _statusTone(result.status),
+        );
+        if (Navigator.canPop(context)) {
+          Navigator.pop(context);
+        } else {
+          Navigator.pushReplacementNamed(context, '/home');
+        }
+      }
     } catch (error) {
       if (mounted) {
+        // A server attempt may already have consumed this single-use ticket.
+        // Retrying uploads a new temporary object rather than reusing a ticket.
+        setState(() => _uploadedImageKey = null);
         showPenguinSnack(
           context,
           'Could not submit report: $error',
@@ -332,6 +391,23 @@ class _ReportState extends State<Report> {
                   ),
                   const SizedBox(height: 8),
                   Text('Where is the damage?', style: text.titleMedium),
+                  if (_isLocating) const LinearProgressIndicator(),
+                  if (_locationError != null) Text(_locationError!),
+                  if (_accuracy != null)
+                    Text(
+                      'Estimated device accuracy: ${accuracyLabel(_accuracy!)}',
+                    ),
+                  if (_accuracy != null && _accuracy! > 100)
+                    const Text(
+                      'This location is approximate. Use Somewhere else to review and adjust the damage pin. Laptop locations can be less accurate than phones.',
+                    ),
+                  TextButton.icon(
+                    onPressed: _isLocating || _isSubmitting
+                        ? null
+                        : _fetchLocation,
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('Retry location'),
+                  ),
                   const SizedBox(height: 8),
                   SegmentedButton<bool>(
                     segments: const [
@@ -365,10 +441,11 @@ class _ReportState extends State<Report> {
                       vertical: 12,
                     ),
                     decoration: BoxDecoration(
-                      color: (remote == null
-                              ? PenguinColors.blue
-                              : PenguinColors.orange)
-                          .withValues(alpha: 0.12),
+                      color:
+                          (remote == null
+                                  ? PenguinColors.blue
+                                  : PenguinColors.orange)
+                              .withValues(alpha: 0.12),
                       borderRadius: BorderRadius.circular(14),
                     ),
                     child: Row(
