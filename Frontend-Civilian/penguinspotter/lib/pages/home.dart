@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:penguin/navigation.dart';
 import 'package:penguin/services/auth_session.dart';
 import 'package:penguin/services/location_service.dart';
 import 'package:penguin/services/report_service.dart';
@@ -12,14 +13,15 @@ import 'package:penguin/widgets/report_pins.dart';
 import 'package:penguin_shared/penguin_shared.dart';
 
 class Home extends StatefulWidget {
-  const Home({super.key, this.loadLocation});
+  const Home({super.key, this.loadLocation, this.loadReports});
   final Future<Position> Function()? loadLocation;
+  final Future<List<ReportSummary>> Function()? loadReports;
 
   @override
   State<Home> createState() => _HomeState();
 }
 
-class _HomeState extends State<Home> {
+class _HomeState extends State<Home> with RouteAware {
   final MapController _mapController = MapController();
   LatLng? _currentLocation;
   double? _accuracy;
@@ -30,6 +32,7 @@ class _HomeState extends State<Home> {
   static const _reportButtonSize = Size(200, 56);
   final ReportService _reports = ReportService();
   List<ReportSummary> _myReports = const [];
+  bool _refreshingReports = false;
 
   @override
   void initState() {
@@ -39,28 +42,53 @@ class _HomeState extends State<Home> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Ask to be told when a page opened on top of the map is closed again
+    final route = ModalRoute.of(context);
+    if (route is PageRoute) routeObserver.subscribe(this, route);
+  }
+
+  @override
   void dispose() {
+    routeObserver.unsubscribe(this);
     _mapController.dispose();
     _reports.close();
     super.dispose();
   }
 
-  Future<void> _loadMyReports() async {
+  // Back on the map (from My Reports, Profile, the report form...): statuses may have changed
+  @override
+  void didPopNext() => _loadMyReports();
+
+  Future<void> _loadMyReports({bool manual = false}) async {
+    // One request at a time; a second tap or return while loading is ignored
+    if (_refreshingReports) return;
+    setState(() => _refreshingReports = true);
     try {
-      final reports = await _reports.listMine(accessToken: await accessToken());
-      if (mounted) setState(() => _myReports = reports);
+      final reports = await (widget.loadReports?.call() ??
+          _reports.listMine(accessToken: await accessToken()));
+      if (!mounted) return;
+      // Only the pins change, so the map keeps its position and zoom
+      setState(() => _myReports = reports);
+      if (manual) showPenguinSnack(context, 'Your reports are up to date.');
     } catch (_) {
-      // The map still works without pins, so this is a gentle note, not an error
+      // Keep the pins already on the map; slightly old pins beat an empty map
       if (mounted) {
-        showPenguinSnack(context, 'Could not load your reports right now.');
+        showPenguinSnack(
+          context,
+          'Could not refresh your reports. Tap refresh to try again.',
+          tone: PenguinTone.warning,
+        );
       }
+    } finally {
+      if (mounted) setState(() => _refreshingReports = false);
     }
   }
 
   Future<void> _openReportForm() async {
+    // didPopNext reloads the pins when the form closes, so a new report appears
     await Navigator.pushNamed(context, '/report');
-    // Coming back from the form: refresh so a new report shows up as a pin
-    if (mounted) _loadMyReports();
   }
 
   Future<void> _loadUserLocation() async {
@@ -114,6 +142,17 @@ class _HomeState extends State<Home> {
             PenguinWordmark(fontSize: 22),
           ],
         ),
+        actions: [
+          IconButton(
+            tooltip: 'Refresh my reports',
+            onPressed: _refreshingReports
+                ? null
+                : () => _loadMyReports(manual: true),
+            icon: const Icon(Icons.refresh_rounded),
+          ),
+          // Giving the AppBar actions hides its automatic menu button, so add it back
+          const EndDrawerButton(),
+        ],
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(4),
           child: _isLocating

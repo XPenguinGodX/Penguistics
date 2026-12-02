@@ -29,6 +29,10 @@ class _RoutePlannerState extends State<RoutePlanner> {
   final _ids = <String>{};
   final _departures = <DateTime>[DateTime.now().add(const Duration(hours: 1))];
   LatLng? _start;
+  // Set when the crew starts at an existing report, so we can show its title
+  String? _startReportId;
+  // While true, map and pin taps set the starting point instead of choosing stops
+  bool _choosingStart = false;
   Map<String, dynamic>? _result;
   String? _error;
   int _candidate = 0;
@@ -50,6 +54,57 @@ class _RoutePlannerState extends State<RoutePlanner> {
       _result = null;
       _error = null;
     });
+  }
+
+  void _toggleStop(CityReport report) => _change(() {
+    if (_ids.contains(report.id)) {
+      _ids.remove(report.id);
+    } else if (_ids.length < 10) {
+      _ids.add(report.id);
+    }
+  });
+
+  void _startAtPoint(LatLng point) => _change(() {
+    _start = point;
+    _startReportId = null;
+    _choosingStart = false;
+  });
+
+  void _startAtReport(CityReport report) => _change(() {
+    _start = LatLng(report.latitude, report.longitude);
+    _startReportId = report.id;
+    _choosingStart = false;
+  });
+
+  void _clearStart() => _change(() {
+    _start = null;
+    _startReportId = null;
+  });
+
+  CityReport? get _startReport => _startReportId == null
+      ? null
+      : widget.reports.where((r) => r.id == _startReportId).firstOrNull;
+
+  String get _startLabel {
+    final start = _start;
+    if (start == null) return 'Not set';
+    final report = _startReport;
+    if (report != null) {
+      return report.title.isEmpty ? 'Road damage report' : report.title;
+    }
+    return 'Map location (${start.latitude.toStringAsFixed(5)}, ${start.longitude.toStringAsFixed(5)})';
+  }
+
+  String get _startHint {
+    final report = _startReport;
+    if (_start == null) {
+      return 'Where the crew begins driving. This is separate from the repair stops.';
+    }
+    if (report == null) return 'The crew begins driving from this map location.';
+    if (_ids.contains(report.id)) {
+      return 'This report is also a repair stop. It is visited once, normally as the first stop.';
+    }
+    return 'The crew begins at this report\'s location. It is not repaired unless you also select it as a stop.';
   }
 
   void _fitRoute() {
@@ -170,8 +225,10 @@ class _RoutePlannerState extends State<RoutePlanner> {
           'Plan a repair route',
           style: Theme.of(context).textTheme.headlineSmall,
         ),
+        const SizedBox(height: 8),
+        Text('1. Repair stops', style: Theme.of(context).textTheme.titleMedium),
         const Text(
-          'Select 2–10 confirmed or active reports. Tap the map to set your starting point.',
+          'Select 2–10 confirmed or active reports, in the list or by tapping their pins.',
         ),
         TextButton(
           onPressed: _loading
@@ -188,40 +245,87 @@ class _RoutePlannerState extends State<RoutePlanner> {
           child: const Text('Select active reports (up to 10)'),
         ),
         for (final report in reports)
-          CheckboxListTile(
-            contentPadding: EdgeInsets.zero,
-            value: _ids.contains(report.id),
-            title: Text(report.title),
-            secondary: Icon(
-              reportStyle(report.status).symbol,
-              color: reportStyle(report.status).pin,
-            ),
-            subtitle: Text(reportStyle(report.status).label),
-            onChanged:
-                _loading || (!_ids.contains(report.id) && _ids.length >= 10)
-                ? null
-                : (checked) => _change(() {
-                    if (checked == true) {
-                      _ids.add(report.id);
-                    } else {
-                      _ids.remove(report.id);
-                    }
-                  }),
+          Builder(
+            builder: (context) {
+              final style = reportStyle(report.status);
+              final canToggle =
+                  !_loading && (_ids.contains(report.id) || _ids.length < 10);
+              final isStart = _startReportId == report.id;
+              return ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Checkbox(
+                  value: _ids.contains(report.id),
+                  onChanged: canToggle ? (_) => _toggleStop(report) : null,
+                ),
+                title: Text(report.title),
+                subtitle: Row(
+                  children: [
+                    Icon(style.symbol, color: style.pin, size: 16),
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: Text(
+                        isStart ? '${style.label} • Starting point' : style.label,
+                      ),
+                    ),
+                  ],
+                ),
+                onTap: canToggle ? () => _toggleStop(report) : null,
+                trailing: IconButton(
+                  tooltip: 'Use as starting point',
+                  isSelected: isStart,
+                  icon: const Icon(Icons.outlined_flag),
+                  selectedIcon: const Icon(
+                    Icons.flag,
+                    color: PenguinColors.orange,
+                  ),
+                  onPressed: _loading ? null : () => _startAtReport(report),
+                ),
+              );
+            },
           ),
         if (reports.isEmpty)
           const Text('No eligible reports. Return to the city map to refresh.'),
         const Divider(),
-        Text(
-          _start == null
-              ? 'Starting point not set'
-              : 'Start: ${_start!.latitude.toStringAsFixed(5)}, ${_start!.longitude.toStringAsFixed(5)}',
+        Text('2. Starting point', style: Theme.of(context).textTheme.titleMedium),
+        Card(
+          margin: const EdgeInsets.symmetric(vertical: 8),
+          child: ListTile(
+            leading: Icon(
+              Icons.flag,
+              color: _start == null ? null : PenguinColors.orange,
+            ),
+            title: Text(_startLabel, key: const ValueKey('start-label')),
+            subtitle: Text(_startHint),
+            trailing: _start == null
+                ? null
+                : IconButton(
+                    tooltip: 'Clear starting point',
+                    icon: const Icon(Icons.close),
+                    onPressed: _loading ? null : _clearStart,
+                  ),
+          ),
         ),
-        TextButton(
-          onPressed: _loading
-              ? null
-              : () => _change(() => _start = _map.camera.center),
-          child: const Text('Use map center as start'),
+        Wrap(
+          spacing: 8,
+          children: [
+            OutlinedButton.icon(
+              onPressed: _loading
+                  ? null
+                  : () => setState(() => _choosingStart = !_choosingStart),
+              icon: Icon(_choosingStart ? Icons.close : Icons.ads_click),
+              label: Text(
+                _choosingStart ? 'Cancel choosing start' : 'Choose start on map',
+              ),
+            ),
+            TextButton(
+              onPressed: _loading
+                  ? null
+                  : () => _startAtPoint(_map.camera.center),
+              child: const Text('Use map center as start'),
+            ),
+          ],
         ),
+        const Divider(),
         Text('Departure times — device timezone: $zone'),
         for (final departure in _departures)
           ListTile(
@@ -319,7 +423,10 @@ class _RoutePlannerState extends State<RoutePlanner> {
             ? const LatLng(40.76, -111.89)
             : LatLng(reports.first.latitude, reports.first.longitude),
         initialZoom: 12,
-        onTap: _loading ? null : (_, point) => _change(() => _start = point),
+        // Plain map taps only matter while choosing a start, so stray taps can't move it
+        onTap: _loading || !_choosingStart
+            ? null
+            : (_, point) => _startAtPoint(point),
       ),
       children: [
         penguinTileLayer(appId: 'com.penguistics.penguincity'),
@@ -351,13 +458,9 @@ class _RoutePlannerState extends State<RoutePlanner> {
                   child: InkWell(
                     onTap: _loading
                         ? null
-                        : () => _change(() {
-                            if (_ids.contains(report.id)) {
-                              _ids.remove(report.id);
-                            } else if (_ids.length < 10) {
-                              _ids.add(report.id);
-                            }
-                          }),
+                        : _choosingStart
+                        ? () => _startAtReport(report)
+                        : () => _toggleStop(report),
                     child: Icon(
                       _ids.contains(report.id)
                           ? Icons.check_circle
@@ -372,10 +475,35 @@ class _RoutePlannerState extends State<RoutePlanner> {
               Marker(
                 point: _start!,
                 width: 44,
-                height: 44,
-                child: const Tooltip(
-                  message: 'Starting point',
-                  child: Icon(Icons.flag, size: 36),
+                // On a report, sit above its pin so both stay visible and the pin stays tappable
+                height: _startReportId == null ? 44 : 84,
+                alignment: _startReportId == null
+                    ? Alignment.center
+                    : Alignment.topCenter,
+                child: Align(
+                  alignment: Alignment.topCenter,
+                  child: IgnorePointer(
+                    child: Semantics(
+                      label: 'Starting point: $_startLabel',
+                      child: Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: PenguinColors.orange,
+                          border: Border.all(
+                            color: PenguinColors.white,
+                            width: 2,
+                          ),
+                        ),
+                        child: const Icon(
+                          Icons.flag,
+                          size: 20,
+                          color: PenguinColors.white,
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
               ),
             for (var index = 0; index < stops.length; index++)
@@ -399,6 +527,24 @@ class _RoutePlannerState extends State<RoutePlanner> {
             style: TextStyle(fontSize: 11),
           ),
         ),
+        if (_choosingStart)
+          Align(
+            alignment: Alignment.topCenter,
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Material(
+                color: PenguinColors.orange,
+                borderRadius: BorderRadius.circular(20),
+                child: const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  child: Text(
+                    'Tap the map or a report pin to set the starting point',
+                    style: TextStyle(color: PenguinColors.white),
+                  ),
+                ),
+              ),
+            ),
+          ),
       ],
     );
     return Scaffold(

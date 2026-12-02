@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:penguin/navigation.dart';
 import 'package:penguin/pages/login.dart';
 import 'package:penguin/pages/my_reports.dart';
 import 'package:penguin/pages/home.dart';
@@ -33,6 +34,7 @@ class Penguistics extends StatelessWidget {
       title: 'Penguistics',
       debugShowCheckedModeBanner: false,
       theme: PenguinTheme.midnight(),
+      navigatorObservers: [routeObserver],
       routes: {
         '/login': (context) => const Login(),
         '/signup': (context) => const Signup(),

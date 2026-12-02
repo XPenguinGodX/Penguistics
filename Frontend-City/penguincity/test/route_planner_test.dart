@@ -88,6 +88,110 @@ void main() {
     },
   );
 
+  testWidgets(
+    'a report can be the starting point without becoming a stop, and can be cleared',
+    (tester) async {
+      tester.view.physicalSize = const Size(1600, 1400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      List<String>? sentIds;
+      double? sentLat;
+      double? sentLon;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: RoutePlanner(
+            reports: const [
+              CityReport('one', 'Alpha', 'ACTIVE', 40.75, -111.89),
+              CityReport('two', 'Beta', 'ACTIVE', 40.76, -111.88),
+              CityReport('three', 'Gamma', 'CONFIRMED', 40.77, -111.87),
+            ],
+            generate: (ids, lat, lon, _) async {
+              sentIds = ids;
+              sentLat = lat;
+              sentLon = lon;
+              return Completer<Map<String, dynamic>>().future;
+            },
+          ),
+        ),
+      );
+      await tester.pump();
+      Text startLabel() =>
+          tester.widget<Text>(find.byKey(const ValueKey('start-label')));
+      expect(startLabel().data, 'Not set');
+
+      // Row action: start at Alpha. It is labelled by title and is not selected as a stop.
+      await tester.tap(find.byTooltip('Use as starting point').first);
+      await tester.pump();
+      expect(startLabel().data, 'Alpha');
+      expect(find.textContaining('not repaired unless'), findsOneWidget);
+      expect(find.textContaining('• Starting point'), findsOneWidget);
+      expect(tester.widget<Checkbox>(find.byType(Checkbox).at(0)).value, isFalse);
+
+      // Selecting Alpha too explains it is visited once (rows: Alpha, Beta, Gamma)
+      await tester.tap(find.byType(Checkbox).at(0));
+      await tester.tap(find.byType(Checkbox).at(1));
+      await tester.pump();
+      expect(find.textContaining('visited once'), findsOneWidget);
+      await tester.tap(find.text('Generate route'));
+      await tester.pump();
+      expect(sentIds, ['one', 'two']);
+      expect(sentLat, 40.75);
+      expect(sentLon, -111.89);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'plain map taps do not move the start; choose mode sets it from a pin',
+    (tester) async {
+      tester.view.physicalSize = const Size(1600, 1400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: RoutePlanner(
+            reports: [
+              CityReport('one', 'Alpha', 'ACTIVE', 40.75, -111.89),
+              CityReport('two', 'Beta', 'ACTIVE', 40.76, -111.88),
+            ],
+          ),
+        ),
+      );
+      await tester.pump();
+      Text startLabel() =>
+          tester.widget<Text>(find.byKey(const ValueKey('start-label')));
+
+      // Tapping empty map outside choose mode leaves the start unset
+      await tester.tapAt(const Offset(1500, 1300));
+      // Let flutter_map's double-tap wait (250 ms) finish
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(startLabel().data, 'Not set');
+
+      await tester.tap(find.text('Choose start on map'));
+      await tester.pump();
+      expect(
+        find.text('Tap the map or a report pin to set the starting point'),
+        findsOneWidget,
+      );
+      // In choose mode, a pin sets the start instead of toggling the stop
+      await tester.tap(find.byTooltip('Beta'));
+      await tester.pump();
+      expect(startLabel().data, 'Beta');
+      expect(
+        find.text('Tap the map or a report pin to set the starting point'),
+        findsNothing,
+      );
+      expect(tester.widget<Checkbox>(find.byType(Checkbox).at(1)).value, isFalse);
+
+      await tester.tap(find.byTooltip('Clear starting point'));
+      await tester.pump();
+      expect(startLabel().data, 'Not set');
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
   test(
     'route service sends authenticated UTC inputs and reports stale selection',
     () async {
@@ -120,7 +224,8 @@ void main() {
   testWidgets(
     'planner selects eligible reports, prevents duplicate calls, switches candidates and clears stale results',
     (tester) async {
-      tester.view.physicalSize = const Size(1600, 1400);
+      // Tall enough that the results list below the start controls is built on screen
+      tester.view.physicalSize = const Size(1600, 2200);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
