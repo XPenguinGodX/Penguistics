@@ -50,7 +50,20 @@ class FakeLocation extends GeolocatorPlatform {
     if (error != null) throw error!;
     return result ?? fix();
   }
+
+  // Fixes pushed here play the part of the browser's watchPosition updates
+  StreamController<Position>? updates;
+  LocationSettings? streamSettings;
+  @override
+  Stream<Position> getPositionStream({LocationSettings? locationSettings}) {
+    streamSettings = locationSettings;
+    updates = StreamController<Position>();
+    return updates!.stream;
+  }
 }
+
+double _zoom(WidgetTester tester) =>
+    tester.widget<FlutterMap>(find.byType(FlutterMap)).mapController!.camera.zoom;
 
 void main() {
   test(
@@ -146,6 +159,148 @@ void main() {
       expect(accuracyLabel(4500), '4.5 km');
     },
   );
+
+  test('improve emits only more accurate fresh fixes and stops at the goal', () async {
+    final platform = FakeLocation();
+    final emitted = <double>[];
+    final done = LocationService(platform: platform, web: true)
+        .improve(fix(accuracy: 3000))
+        .listen((p) => emitted.add(p.accuracy))
+        .asFuture<void>();
+    await Future<void>.delayed(Duration.zero);
+    platform.updates!
+      ..add(fix(accuracy: 3500)) // worse than the first fix: skipped
+      ..add(fix(accuracy: 800))
+      ..add(fix(accuracy: 900)) // worse than 800: skipped
+      ..add(
+        fix(
+          accuracy: 10,
+          timestamp: DateTime.now().subtract(const Duration(minutes: 5)),
+        ),
+      ) // stale: skipped
+      ..add(fix(accuracy: 25)) // within the 30 m goal: emitted, then stop
+      ..add(fix(accuracy: 5));
+    await done;
+    expect(emitted, [800, 25]);
+    expect(platform.streamSettings, isA<WebSettings>());
+    expect(platform.streamSettings!.timeLimit, isNull);
+  });
+
+  test('improve keeps the existing fix when the stream fails', () async {
+    final platform = FakeLocation();
+    final emitted = <double>[];
+    final done = LocationService(platform: platform, web: true)
+        .improve(fix(accuracy: 3000))
+        .listen((p) => emitted.add(p.accuracy))
+        .asFuture<void>();
+    await Future<void>.delayed(Duration.zero);
+    platform.updates!
+      ..add(fix(accuracy: 800))
+      ..addError(const PermissionDeniedException('Revoked'));
+    await done; // completes normally: the error is swallowed
+    expect(emitted, [800]);
+  });
+
+  test('improve does not start positioning when the first fix is already good', () async {
+    final platform = FakeLocation();
+    final emitted = await LocationService(platform: platform, web: true)
+        .improve(fix(accuracy: 12))
+        .toList();
+    expect(emitted, isEmpty);
+    expect(platform.updates, isNull);
+  });
+
+  test('zoom follows accuracy and rough on-site fixes need a pin check', () {
+    expect(mapZoomForAccuracy(12), 17);
+    expect(mapZoomForAccuracy(300), 16);
+    expect(mapZoomForAccuracy(1200), 15);
+    expect(mapZoomForAccuracy(4500), 14);
+    expect(shouldReviewPin(remote: false, accuracy: 4500), isTrue);
+    expect(shouldReviewPin(remote: false, accuracy: 40), isFalse);
+    expect(shouldReviewPin(remote: true, accuracy: 4500), isFalse);
+    expect(shouldReviewPin(remote: false, accuracy: null), isFalse);
+  });
+
+  testWidgets('map zooms by accuracy and follows better fixes as they arrive', (
+    tester,
+  ) async {
+    final better = StreamController<Position>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Home(
+          loadLocation: () async => fix(accuracy: 4500),
+          improveLocation: (_) => better.stream,
+          loadReports: () async => const [],
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(_zoom(tester), 14);
+    expect(find.textContaining('4.5 km'), findsOneWidget);
+    expect(find.textContaining('Improving accuracy'), findsOneWidget);
+
+    better.add(fix(accuracy: 40));
+    await tester.pump();
+    await tester.pump();
+    expect(find.textContaining('40 m'), findsOneWidget);
+    expect(_zoom(tester), 17);
+
+    await better.close();
+    await tester.pump();
+    expect(find.textContaining('Improving accuracy'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('moving the map stops the camera following new fixes', (
+    tester,
+  ) async {
+    final better = StreamController<Position>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Home(
+          loadLocation: () async => fix(accuracy: 4500),
+          improveLocation: (_) => better.stream,
+          loadReports: () async => const [],
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    await tester.drag(find.byType(FlutterMap), const Offset(120, 60));
+    await tester.pump(const Duration(seconds: 1));
+
+    better.add(fix(accuracy: 40));
+    await tester.pump();
+    await tester.pump();
+    // The marker and circle update, but the camera stays where the user put it
+    expect(find.textContaining('40 m'), findsOneWidget);
+    expect(_zoom(tester), 14);
+    await better.close();
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('report form shows better fixes as they arrive', (tester) async {
+    final better = StreamController<Position>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Report(
+          loadLocation: () async => fix(accuracy: 4500),
+          improveLocation: (_) => better.stream,
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Estimated device accuracy: 4.5 km'), findsOneWidget);
+    expect(find.text('Improving accuracy…'), findsOneWidget);
+    better.add(fix(accuracy: 20));
+    await tester.pump();
+    expect(find.text('Estimated device accuracy: 20 m'), findsOneWidget);
+    await better.close();
+    await tester.pump();
+    expect(find.text('Improving accuracy…'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
 
   testWidgets(
     'map has no invented user pin and recovers after permission retry',

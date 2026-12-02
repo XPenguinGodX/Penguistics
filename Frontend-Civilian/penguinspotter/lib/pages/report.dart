@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
@@ -11,8 +13,10 @@ import 'package:penguin/services/report_service.dart';
 import 'package:penguin_shared/penguin_shared.dart';
 
 class Report extends StatefulWidget {
-  const Report({super.key, this.loadLocation});
+  const Report({super.key, this.loadLocation, this.improveLocation});
   final Future<Position> Function()? loadLocation;
+  // Tests supply better fixes here; the real app uses LocationService.improve
+  final Stream<Position> Function(Position first)? improveLocation;
 
   @override
   State<Report> createState() => _ReportState();
@@ -38,6 +42,8 @@ class _ReportState extends State<Report> {
   DateTime? _locationTime;
   String? _locationError;
   bool _isLocating = false;
+  // Listening for more accurate fixes after the first one
+  StreamSubscription<Position>? _improving;
   // Set when the user placed the pin on the map; null means "use my GPS"
   LatLng? _remoteLocation;
   bool _isSubmitting = false;
@@ -60,6 +66,7 @@ class _ReportState extends State<Report> {
 
   @override
   void dispose() {
+    _improving?.cancel();
     title.dispose();
     description.dispose();
     _imageUploader.close();
@@ -73,16 +80,24 @@ class _ReportState extends State<Report> {
       _isLocating = true;
       _locationError = null;
     });
+    await _stopImproving();
     try {
+      final service = LocationService();
       final position =
-          await (widget.loadLocation?.call() ?? LocationService().current());
+          await (widget.loadLocation?.call() ?? service.current());
       if (mounted) {
-        setState(() {
-          _latitude = position.latitude;
-          _longitude = position.longitude;
-          _accuracy = position.accuracy;
-          _locationTime = position.timestamp;
-        });
+        _useFix(position);
+        // Injected test locations only improve if the test supplies better fixes
+        final better = widget.improveLocation?.call(position) ??
+            (widget.loadLocation == null ? service.improve(position) : null);
+        if (better != null) {
+          _improving = better.listen(
+            _useFix,
+            onDone: () {
+              if (mounted) setState(() => _improving = null);
+            },
+          );
+        }
       }
     } catch (error) {
       if (mounted) {
@@ -99,6 +114,47 @@ class _ReportState extends State<Report> {
       if (mounted) setState(() => _isLocating = false);
     }
   }
+
+  Future<void> _stopImproving() async {
+    final improving = _improving;
+    _improving = null;
+    await improving?.cancel();
+  }
+
+  void _useFix(Position position) {
+    // Never change the location while a report is being sent
+    if (!mounted || _isSubmitting) return;
+    setState(() {
+      _latitude = position.latitude;
+      _longitude = position.longitude;
+      _accuracy = position.accuracy;
+      _locationTime = position.timestamp;
+    });
+  }
+
+  /// Asks before sending an on-site report with a rough location.
+  /// true = check the pin, false = submit anyway, null = dismissed.
+  Future<bool?> _confirmApproximateLocation() => showDialog<bool>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      title: const Text('Your location is approximate'),
+      content: Text(
+        'Your device places you within about ${accuracyLabel(_accuracy!)}, '
+        'so the damage pin may be in the wrong place. Check the pin so the '
+        'city crew can find the damage.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(dialogContext, false),
+          child: const Text('Submit anyway'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(dialogContext, true),
+          child: const Text('Check pin'),
+        ),
+      ],
+    ),
+  );
 
   /// Opens the map picker. Keeps the current choice if the user backs out.
   Future<void> _pickRemoteLocation() async {
@@ -250,6 +306,19 @@ class _ReportState extends State<Report> {
       return;
     }
 
+    if (shouldReviewPin(remote: _isRemote, accuracy: _accuracy)) {
+      final checkPin = await _confirmApproximateLocation();
+      if (!mounted || checkPin == null) return;
+      if (checkPin) {
+        // Placing the pin makes this a map-placed (REMOTE) report; submit again after
+        await _pickRemoteLocation();
+        return;
+      }
+    }
+
+    // Freeze the location for this submission
+    await _stopImproving();
+    if (!mounted) return;
     setState(() {
       _isSubmitting = true;
       _reportStatus = null;
@@ -397,10 +466,13 @@ class _ReportState extends State<Report> {
                     Text(
                       'Estimated device accuracy: ${accuracyLabel(_accuracy!)}',
                     ),
-                  if (_accuracy != null && _accuracy! > 100)
+                  if (_accuracy != null &&
+                      _accuracy! > approximateLocationMetres)
                     const Text(
                       'This location is approximate. Use Somewhere else to review and adjust the damage pin. Laptop locations can be less accurate than phones.',
                     ),
+                  if (_improving != null && !_isSubmitting)
+                    const Text('Improving accuracy…'),
                   TextButton.icon(
                     onPressed: _isLocating || _isSubmitting
                         ? null

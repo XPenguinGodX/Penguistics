@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
@@ -13,8 +14,15 @@ import 'package:penguin/widgets/report_pins.dart';
 import 'package:penguin_shared/penguin_shared.dart';
 
 class Home extends StatefulWidget {
-  const Home({super.key, this.loadLocation, this.loadReports});
+  const Home({
+    super.key,
+    this.loadLocation,
+    this.improveLocation,
+    this.loadReports,
+  });
   final Future<Position> Function()? loadLocation;
+  // Tests supply better fixes here; the real app uses LocationService.improve
+  final Stream<Position> Function(Position first)? improveLocation;
   final Future<List<ReportSummary>> Function()? loadReports;
 
   @override
@@ -27,6 +35,10 @@ class _HomeState extends State<Home> with RouteAware {
   double? _accuracy;
   String? _locationError;
   bool _isLocating = false;
+  // Listening for more accurate fixes after the first one
+  StreamSubscription<Position>? _improving;
+  // Follow better fixes with the camera until the user moves the map themselves
+  bool _followFixes = true;
   Offset _buttonPosition = const Offset(20, 100);
   // Roughly the size of the "Report Damage" button, used to keep it on screen
   static const _reportButtonSize = Size(200, 56);
@@ -52,6 +64,7 @@ class _HomeState extends State<Home> with RouteAware {
   @override
   void dispose() {
     routeObserver.unsubscribe(this);
+    _improving?.cancel();
     _mapController.dispose();
     _reports.close();
     super.dispose();
@@ -97,22 +110,27 @@ class _HomeState extends State<Home> with RouteAware {
       _isLocating = true;
       _locationError = null;
     });
+    // A new request (e.g. the recenter button) restarts improving and following
+    await _stopImproving();
+    _followFixes = true;
     try {
+      final service = LocationService();
       final position =
-          await (widget.loadLocation?.call() ?? LocationService().current());
-      final userLatLng = LatLng(position.latitude, position.longitude);
-
-      if (mounted) {
-        setState(() {
-          _currentLocation = userLatLng;
-          _accuracy = position.accuracy;
-          _isLocating = false;
-        });
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) {
-            _mapController.move(userLatLng, position.accuracy > 1000 ? 12 : 17);
-          }
-        });
+          await (widget.loadLocation?.call() ?? service.current());
+      if (!mounted) return;
+      setState(() => _isLocating = false);
+      _showFix(position);
+      // Injected test locations only improve if the test supplies better fixes
+      final better = widget.improveLocation?.call(position) ??
+          (widget.loadLocation == null ? service.improve(position) : null);
+      if (better != null) {
+        _improving = better.listen(
+          _showFix,
+          onDone: () {
+            if (mounted) setState(() => _improving = null);
+          },
+        );
+        setState(() {});
       }
     } catch (e) {
       if (mounted) {
@@ -126,6 +144,28 @@ class _HomeState extends State<Home> with RouteAware {
         });
       }
     }
+  }
+
+  Future<void> _stopImproving() async {
+    final improving = _improving;
+    _improving = null;
+    await improving?.cancel();
+  }
+
+  /// Shows a fix on the map, and zooms to it unless the user has moved the map.
+  void _showFix(Position position) {
+    if (!mounted) return;
+    final point = LatLng(position.latitude, position.longitude);
+    setState(() {
+      _currentLocation = point;
+      _accuracy = position.accuracy;
+    });
+    if (!_followFixes) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _followFixes) {
+        _mapController.move(point, mapZoomForAccuracy(position.accuracy));
+      }
+    });
   }
 
   @override
@@ -181,6 +221,10 @@ class _HomeState extends State<Home> with RouteAware {
                 initialZoom: 4,
                 minZoom: penguinMinZoom,
                 maxZoom: penguinMaxZoom,
+                // Once the user pans or zooms, stop yanking the camera to new fixes
+                onPositionChanged: (_, hasGesture) {
+                  if (hasGesture) _followFixes = false;
+                },
               ),
               children: [
                 penguinTileLayer(),
@@ -257,7 +301,9 @@ class _HomeState extends State<Home> with RouteAware {
                             : _locationError ??
                                   (_accuracy == null
                                       ? 'Your location has not been determined.'
-                                      : 'Estimated accuracy: ${accuracyLabel(_accuracy!)}${_accuracy! > 100 ? '. Approximate location; review the report pin before submitting.' : ''}'),
+                                      : 'Estimated accuracy: ${accuracyLabel(_accuracy!)}'
+                                            '${_accuracy! > approximateLocationMetres ? '. Approximate location; review the report pin before submitting.' : ''}'
+                                            '${_improving != null ? ' Improving accuracy…' : ''}'),
                       ),
                       if (!_isLocating && _locationError != null)
                         TextButton(
