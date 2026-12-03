@@ -404,11 +404,15 @@ Resources:
 
   DatabaseInitializer:
     Type: Custom::DatabaseInitializer
-    # The init Lambda needs the secret endpoint, and the S3 route to answer CloudFormation
+    # The init Lambda needs the secret endpoint, and the S3 route to answer CloudFormation.
+    # The subnet route-table associations are what give its subnets that S3 route: without
+    # them here, a stack delete removes them first and the Lambda's reply times out.
     DependsOn:
       - PostgresDatabase
       - SecretsManagerEndpoint
       - S3GatewayEndpoint
+      - PrivateSubnetARoutes
+      - PrivateSubnetBRoutes
     Properties:
       ServiceToken: !GetAtt DatabaseInitFunction.Arn
       # Bump this whenever InitialScheme.sql changes so CloudFormation reruns it
