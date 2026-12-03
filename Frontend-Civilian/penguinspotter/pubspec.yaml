@@ -38,7 +38,9 @@ dependencies:
   amplify_auth_cognito: ^2.15.1
   amplify_authenticator: ^2.7.2
   flutter_map: ^8.3.2
-  latlong2: ^0.10.1
+  flutter_map_marker_cluster: ^8.2.2
+  # Same as the city app: flutter_map_marker_cluster 8.x requires latlong2 0.9
+  latlong2: ^0.9.1
   geolocator: ^14.0.2
   floating_draggable_widget: ^2.3.0
   image_picker: ^1.1.2

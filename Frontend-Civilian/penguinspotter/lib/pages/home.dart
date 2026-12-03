@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter_map_marker_cluster/flutter_map_marker_cluster.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:penguin/navigation.dart';
@@ -243,7 +244,8 @@ class _HomeState extends State<Home> with RouteAware {
                   ),
                 MarkerLayer(
                   markers: [
-                    // Draw location first so report pins stay visible and tappable above it.
+                    // The user's location is its own layer, drawn first, so the report
+                    // pins (clustered below) stay visible and tappable above it.
                     if (_currentLocation != null)
                       Marker(
                         point: _currentLocation!,
@@ -272,12 +274,54 @@ class _HomeState extends State<Home> with RouteAware {
                           ],
                         ),
                       ),
-                    for (final report in _myReports)
-                      reportMarker(
-                        report,
-                        () => showReportSheet(context, report),
-                      ),
                   ],
+                ),
+                MarkerClusterLayerWidget(
+                  // The layer caches its markers, so rebuild it whenever a report
+                  // is added or changes status (e.g. after a refresh)
+                  key: ValueKey(
+                    _myReports.map((r) => '${r.id}:${r.status}').join(','),
+                  ),
+                  options: MarkerClusterLayerOptions(
+                    // Same look as the city map: nearby pins merge into a count
+                    maxClusterRadius: 55,
+                    size: const Size(44, 44),
+                    maxZoom: penguinMaxZoom,
+                    padding: const EdgeInsets.all(56),
+                    showPolygon: false,
+                    // Let each pin's own tap open its details sheet
+                    markerChildBehavior: true,
+                    // Clustering stays on at full zoom (the default switch-off is 20,
+                    // past penguinMaxZoom), so pins at the exact same spot fan out
+                    // into a ring when their cluster is tapped instead of stacking
+                    spiderfyCluster: true,
+                    builder: (context, markers) => Semantics(
+                      button: true,
+                      label: '${markers.length} reports. Tap to zoom in.',
+                      child: Container(
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: PenguinColors.blue,
+                          border: Border.all(color: PenguinColors.white, width: 2),
+                        ),
+                        child: Text(
+                          '${markers.length}',
+                          style: const TextStyle(
+                            color: PenguinColors.white,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ),
+                    markers: [
+                      for (final report in _myReports)
+                        reportMarker(
+                          report,
+                          () => showReportSheet(context, report),
+                        ),
+                    ],
+                  ),
                 ),
                 const SimpleAttributionWidget(
                   source: Text('OpenStreetMap contributors'),

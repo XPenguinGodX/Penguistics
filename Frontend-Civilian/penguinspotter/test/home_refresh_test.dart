@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:penguin/navigation.dart';
 import 'package:penguin/pages/home.dart';
 import 'package:penguin/services/location_service.dart';
@@ -61,6 +62,56 @@ void main() {
 
     expect(calls, 2);
     expect(_pin('COMPLETED'), findsOneWidget);
+    expect(_pin('ACTIVE'), findsNothing);
+    semantics.dispose();
+  });
+
+  testWidgets('reports at the same spot merge into one counted cluster', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: PenguinTheme.midnight(),
+        navigatorObservers: [routeObserver],
+        home: Home(
+          // A precise fix right where the pins are, so the map centres on them
+          loadLocation: () async => Position(
+            latitude: 40.76,
+            longitude: -111.89,
+            timestamp: DateTime.now(),
+            accuracy: 10,
+            altitude: 0,
+            altitudeAccuracy: 0,
+            heading: 0,
+            headingAccuracy: 0,
+            speed: 0,
+            speedAccuracy: 0,
+          ),
+          loadReports: () async => [
+            _pothole('ACTIVE'),
+            // A second report at the exact same coordinates as the first
+            const ReportSummary(
+              id: 'r2',
+              status: 'CONFIRMED',
+              title: 'Pothole',
+              description: 'Second one',
+              latitude: 40.76,
+              longitude: -111.89,
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    // One cluster showing the count (its semantics label also contains this text)
+    expect(find.text('2'), findsOneWidget);
+    expect(
+      find.bySemanticsLabel(RegExp('^2 reports\\. Tap to zoom in\\.')),
+      findsOneWidget,
+    );
+    // Neither pin is drawn on its own, so they can't stack on top of each other
     expect(_pin('ACTIVE'), findsNothing);
     semantics.dispose();
   });
