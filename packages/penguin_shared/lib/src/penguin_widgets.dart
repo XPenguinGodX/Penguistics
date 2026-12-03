@@ -2,7 +2,8 @@ import 'package:flutter/material.dart';
 
 import 'penguin_theme.dart';
 
-/// A small emperor penguin drawn with shapes, so the app needs no image assets.
+/// The Penguistics mascot: a penguin in a yellow scarf, used in both apps.
+/// Its sticker-style white outline keeps it readable on the black Midnight theme.
 class PenguinLogo extends StatelessWidget {
   const PenguinLogo({super.key, this.size = 64});
 
@@ -13,47 +14,19 @@ class PenguinLogo extends StatelessWidget {
     return Semantics(
       label: 'Penguistics logo',
       image: true,
-      child: CustomPaint(size: Size.square(size), painter: _PenguinPainter()),
+      child: Image.asset(
+        'assets/penguin_mascot.png',
+        // The image lives in this package, not in the app using the widget
+        package: 'penguin_shared',
+        width: size,
+        height: size,
+        fit: BoxFit.contain,
+        filterQuality: FilterQuality.medium,
+        // Screen readers use the label above, not a description of the image
+        excludeFromSemantics: true,
+      ),
     );
   }
-}
-
-class _PenguinPainter extends CustomPainter {
-  @override
-  void paint(Canvas canvas, Size size) {
-    // Drawn on a 100x100 grid, then scaled to the requested size
-    canvas.scale(size.width / 100, size.height / 100);
-    Paint fill(Color color) => Paint()..color = color;
-
-    canvas.drawOval(const Rect.fromLTRB(32, 88, 48, 99), fill(PenguinColors.orange));
-    canvas.drawOval(const Rect.fromLTRB(52, 88, 68, 99), fill(PenguinColors.orange));
-    canvas.drawOval(const Rect.fromLTRB(18, 4, 82, 94), fill(PenguinColors.black));
-    // White rim so the black body still reads on the black Midnight theme
-    canvas.drawOval(
-      const Rect.fromLTRB(18, 4, 82, 94),
-      Paint()
-        ..color = PenguinColors.white
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 3,
-    );
-    canvas.drawOval(const Rect.fromLTRB(30, 36, 70, 92), fill(PenguinColors.white));
-    canvas.drawOval(const Rect.fromLTRB(29, 16, 71, 52), fill(PenguinColors.white));
-    canvas.drawOval(const Rect.fromLTRB(21, 38, 33, 54), fill(PenguinColors.yellow));
-    canvas.drawOval(const Rect.fromLTRB(67, 38, 79, 54), fill(PenguinColors.yellow));
-    canvas.drawCircle(const Offset(42, 31), 4.5, fill(PenguinColors.black));
-    canvas.drawCircle(const Offset(58, 31), 4.5, fill(PenguinColors.black));
-    canvas.drawCircle(const Offset(43.5, 29.5), 1.5, fill(PenguinColors.white));
-    canvas.drawCircle(const Offset(59.5, 29.5), 1.5, fill(PenguinColors.white));
-    final beak = Path()
-      ..moveTo(44, 38)
-      ..lineTo(56, 38)
-      ..lineTo(50, 48)
-      ..close();
-    canvas.drawPath(beak, fill(PenguinColors.orange));
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
 /// "Penguistics" with the second half in neck-patch yellow.

@@ -19,3 +19,6 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  # Apps load package assets as packages/penguin_shared/<path>
+  assets:
+    - assets/penguin_mascot.png
