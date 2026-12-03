@@ -1,4 +1,21 @@
 # Penguistics
+
+A civic pipeline for road damage. Civilians report potholes with a photo and a
+location from **penguistics.com** (web or Android). An image model validates each
+photo, the report is routed to the city that owns the road, and city staff review,
+schedule, and close reports on **city.penguistics.com**, including optimized repair
+routes with UDOT road advisories.
+
+| Part | Folder | Tech |
+| --- | --- | --- |
+| Backend | `Backend/` | AWS SAM, Python 3.12 Lambdas, API Gateway HTTP API, RDS PostgreSQL in a private VPC, Cognito, Amazon Location Service, ONNX image model |
+| Civilian app | `Frontend-Civilian/penguinspotter` | Flutter (web + Android), flutter_map / OpenStreetMap |
+| City staff app | `Frontend-City/penguincity` | Flutter web, marker clustering |
+| Shared Flutter code | `packages/penguin_shared` | Theme, widgets, map setup, report status styles |
+| Website hosting | `Hosting/` | S3 + CloudFront templates and publish scripts |
+
+The sections below cover deployment and how each feature behaves.
+
 ## Report photos and bucket CORS
 
 `GET /city/reports/{id}/photo` checks the CityStaff group and the caller's assigned
@@ -70,8 +87,6 @@ view, over-limit S3 rejection, another account's ticket, ticket reuse, preserved
 snapshot after a temporary-object overwrite, and HTTP 429 responses against the
 deployed PostgreSQL/S3 stack. The offline concurrency test uses SQLite's matching
 UPSERT/RETURNING semantics and does not replace PostgreSQL integration testing.
-
-A civic pipeline for civilians to report issues on the road, the system will validate the legitimacy of the report, Store it, and display it on the city worker cite with the optimal routes and course of action
 
 ## Custom API domain and shared certificate (#24)
 
@@ -246,8 +261,14 @@ application source; these resources host only the web build.
 ## Repair route planner (#25 / #26)
 
 The city home screen's route icon opens a separate planning page. Select confirmed
-or active reports, tap the map (or use its center) for the start, and choose dated
-departures in the device's timezone. The initial departure is one hour ahead.
+or active reports as repair stops (in the list or by tapping their pins), then set
+the starting point separately (#30): use **Use as starting point** on a report row,
+**Choose start on map** (then tap the map or a pin), or **Use map center as start**.
+Outside choose mode, plain map taps never move the start. The start shows as an
+orange flag with its report title or "Map location", and can be cleared. Starting
+at a report doesn't make it a stop; if it is also selected, it is visited once,
+normally first. Choose dated departures in the device's timezone. The initial
+departure is one hour ahead.
 Generating compares independently optimized driving routes and recommends the
 shortest successful estimate. An unavailable candidate is shown explicitly and
 excluded from the recommendation. Changing planning inputs removes old results.
@@ -352,6 +373,54 @@ the existing scripts. Before closing the tickets, smoke-test a real open route
 and departure comparison in Edge, verify regional permissions and provider
 geometry/arrival behavior, and review real advisory matches and freshness.
 
+## Report statuses and remote-report review
+
+| Status | Civilian label | Meaning |
+| --- | --- | --- |
+| `PENDING` | Checking | Saved; the image model hasn't scored the photo yet |
+| `UNVERIFIED` | Awaiting city review | A map-placed (REMOTE) report whose photo passed; staff must confirm it |
+| `CONFIRMED` | Confirmed | Ready to schedule |
+| `ACTIVE` | Being repaired | A crew is working on it |
+| `COMPLETED` | Fixed | Repaired |
+| `REJECTED` | Not confirmed | The model found no road damage; deleted by cleanup after 3 days |
+| `DISMISSED` | Closed by the city | Closed without a repair; kept |
+
+An **ONSITE** report ("I'm here", the device's location) goes straight to `CONFIRMED`
+when the photo passes. A **REMOTE** report ("Somewhere else", a pin placed on the
+map within 12 km of the device) goes to `UNVERIFIED` instead, because the photo can
+show real damage while the hand-placed pin is in the wrong spot. This includes
+on-site reports whose pin was adjusted through the "Check pin" prompt.
+
+Staff open the report in the city app, check the photo and location, and choose
+**Confirm damage is there** (`UNVERIFIED → CONFIRMED`) or **Dismiss**. The server
+enforces the order: `ACTIVE` only accepts `CONFIRMED`, so an unverified report can't
+be repaired or routed until someone confirms it. All transitions:
+
+| To | Allowed from |
+| --- | --- |
+| `CONFIRMED` | `UNVERIFIED` |
+| `ACTIVE` | `CONFIRMED` |
+| `COMPLETED` | `ACTIVE` |
+| `DISMISSED` | `UNVERIFIED`, `CONFIRMED`, `ACTIVE` |
+
+Anything else returns 409. Schema v7 added `UNVERIFIED`; reports confirmed before
+v7 were left as they were.
+
+## Civilian location accuracy (#29)
+
+Websites can't choose GPS: the browser and OS pick the source, and most laptops
+estimate location from Wi-Fi or IP address, often first with a rough estimate.
+The app therefore:
+
+- Keeps listening after the first fix for up to 60 s (or until within 30 m) and
+  shows only *more accurate* fixes; the status line says "Improving accuracy…".
+- Zooms by accuracy: ≤100 m → 17, ≤500 m → 16, ≤1.5 km → 15, otherwise 14. The
+  camera follows better fixes until the user pans or zooms; recenter resumes it.
+- Asks the user to **Check pin** before submitting an on-site report rougher than
+  100 m. Checking the pin makes it a REMOTE report (see above).
+
+Research notes and the manual test checklist are on issue #29.
+
 ## Creating city staff accounts
 
 City staff can't sign up in an app. An admin creates each account by invoking `CreateStaffFunction`
@@ -388,3 +457,34 @@ City staff can't sign up in an app. An admin creates each account by invoking `C
 
 3. Cognito emails the person a temporary password. On their first login to the city app, they must
    choose a new password.
+
+## Recreating the backend stack
+
+Deleting and recreating `penguistics` gives a fresh start, but **permanently deletes
+all reports and every Cognito account**, civilian and staff. Database backups are
+off, so CloudFormation's final snapshot is the only copy until you delete it.
+Photos in the external bucket are kept and later swept as orphans. The two hosting
+stacks, the retained certificate, and the `penguistics/udot` secret are unaffected.
+
+1. Before deleting, note the staff accounts (`aws cognito-idp list-users-in-group
+   --group-name CityStaff ...`) and the details needed to recreate them.
+2. Delete: `aws cloudformation delete-stack --stack-name penguistics`. Expect 20–60
+   minutes; the VPC Lambdas' network interfaces and the RDS final snapshot are slow.
+3. Recreate from `Backend`: `sam build`, then `sam deploy`. A new certificate is
+   requested and validates automatically from the existing ACM validation CNAME.
+4. From the new stack outputs, copy `UserPoolId` and `UserPoolClientId` into
+   **both** `lib/amplifyconfiguration.dart` files, then rebuild and publish both sites.
+5. In Namecheap, update only the `api` CNAME to the new `ApiDnsTarget`. **Don't edit
+   the `_…` record** (the ACM validation CNAME, value ending `acm-validations.aws.`);
+   it must stay for certificate renewal.
+6. Recreate staff accounts (see above) and check `https://api.penguistics.com/health`.
+7. Decide whether to keep or delete the final snapshot (`aws rds describe-db-snapshots`).
+
+If a delete ever stalls on `DatabaseInitializer` (`DELETE_IN_PROGRESS` for many
+minutes), the init Lambda couldn't reach CloudFormation's response URL. The template
+now depends on the subnet route-table associations to prevent this. If it happens
+anyway, the Lambda's CloudWatch log contains the Delete event: send its
+`ResponseURL` a `SUCCESS` body (`Status`, `PhysicalResourceId`, `StackId`,
+`RequestId`, `LogicalResourceId`) with an HTTP PUT and an empty `Content-Type`
+(e.g. `curl.exe -X PUT -H "Content-Type:" --data-binary @body.json "<url>"`).
+The URL expires two hours after the event.
