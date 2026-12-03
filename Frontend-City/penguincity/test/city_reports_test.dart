@@ -88,7 +88,12 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(home: Home(loadReports: () => pending.future)),
       );
-      for (final label in ['Confirmed', 'Active', 'Completed']) {
+      for (final label in [
+        'Awaiting review',
+        'Confirmed',
+        'Active',
+        'Completed',
+      ]) {
         await tester.tap(find.text(label));
         await tester.pump();
       }

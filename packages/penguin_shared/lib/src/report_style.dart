@@ -7,6 +7,7 @@ import 'penguin_widgets.dart';
 /// the model checks it, then the city works on it.
 const reportStatuses = [
   'PENDING',
+  'UNVERIFIED',
   'CONFIRMED',
   'ACTIVE',
   'COMPLETED',
@@ -18,6 +19,15 @@ const reportStatuses = [
 /// color, the wording, and the banner tone for the details sheet.
 ({Color pin, IconData symbol, Color icon, String label, PenguinTone tone})
 reportStyle(String status) => switch (status) {
+  // A map-placed report the model accepted; city staff still have to confirm it's there.
+  // Confirmed's yellow, since the photo passed; the symbol shows it's waiting on a person.
+  'UNVERIFIED' => (
+    pin: PenguinColors.yellow,
+    symbol: Icons.manage_search_rounded,
+    icon: PenguinColors.black,
+    label: 'Awaiting city review',
+    tone: PenguinTone.info,
+  ),
   'CONFIRMED' => (
     pin: PenguinColors.yellow,
     symbol: Icons.report_rounded,

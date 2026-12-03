@@ -42,7 +42,8 @@ class ValidateImageTests(unittest.TestCase):
     def setUp(self):
         self.report_id = uuid.uuid4()
         self.report = types.SimpleNamespace(
-            id=self.report_id, status="PENDING", imagepath="PenguinAlbum/Potholes/photo.jpg")
+            id=self.report_id, status="PENDING", imagepath="PenguinAlbum/Potholes/photo.jpg",
+            location_source="ONSITE")
         self.Report = Mock()
         self.Report.get_by_id.return_value = self.report
 
@@ -88,6 +89,18 @@ class ValidateImageTests(unittest.TestCase):
         self.assertAlmostEqual(confidence, 0.9, places=5)
 
     def test_weak_detection_rejects_report(self):
+        self.output = detect_output([(0, 0.2)])
+        self.assertEqual(self.invoke()["status"], "REJECTED")
+
+    def test_confident_remote_report_waits_for_city_review(self):
+        self.report.location_source = "REMOTE"
+        self.assertEqual(self.invoke()["status"], "UNVERIFIED")
+        status, confidence = self.resolved_as()
+        self.assertEqual(status, "UNVERIFIED")
+        self.assertAlmostEqual(confidence, 0.9, places=5)
+
+    def test_weak_remote_report_is_still_rejected(self):
+        self.report.location_source = "REMOTE"
         self.output = detect_output([(0, 0.2)])
         self.assertEqual(self.invoke()["status"], "REJECTED")
 

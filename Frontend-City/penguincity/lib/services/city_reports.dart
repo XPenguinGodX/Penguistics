@@ -2,7 +2,8 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:penguincity/config.dart';
 
-const cityMapStatuses = ['CONFIRMED', 'ACTIVE', 'COMPLETED'];
+// UNVERIFIED: placed on the map by the reporter, so staff must confirm the damage is there
+const cityMapStatuses = ['UNVERIFIED', 'CONFIRMED', 'ACTIVE', 'COMPLETED'];
 
 class CityReport {
   const CityReport(

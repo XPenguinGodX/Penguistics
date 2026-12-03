@@ -117,3 +117,8 @@ CREATE TABLE IF NOT EXISTS request_limits (
     PRIMARY KEY (subject, action, window_seconds, window_start)
 );
 CREATE INDEX IF NOT EXISTS request_limits_expiry_idx ON request_limits (window_start);
+
+-- v7: a map-placed (REMOTE) report whose photo passed the model, waiting for city staff to
+-- confirm the damage is really there. ONSITE reports still go straight to CONFIRMED.
+-- Like DISMISSED above: safe to rerun, and nothing in this script may use 'UNVERIFIED'.
+ALTER TYPE status ADD VALUE IF NOT EXISTS 'UNVERIFIED';

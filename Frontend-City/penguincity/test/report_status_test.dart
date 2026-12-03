@@ -77,6 +77,37 @@ void main() {
     expect(find.text('Refresh first.'), findsOneWidget);
   });
 
+  testWidgets('unverified reports must be confirmed before a repair can start', (
+    tester,
+  ) async {
+    final requested = <String>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ReportStatusActions(
+            report: const CityReport(
+              'one',
+              'Damage',
+              'UNVERIFIED',
+              40,
+              -111,
+              locationSource: 'REMOTE',
+            ),
+            onChange: (_, next) async => requested.add(next),
+          ),
+        ),
+      ),
+    );
+    // No way to schedule or finish a repair yet: only confirm or dismiss
+    expect(find.text('Start repair'), findsNothing);
+    expect(find.text('Mark fixed'), findsNothing);
+    expect(find.text('Dismiss'), findsOneWidget);
+    expect(find.textContaining('placed this pin on the map'), findsOneWidget);
+    await tester.tap(find.text('Confirm damage is there'));
+    await tester.pumpAndSettle();
+    expect(requested, ['CONFIRMED']);
+  });
+
   testWidgets('dismiss requires confirmation and completed has no actions', (
     tester,
   ) async {

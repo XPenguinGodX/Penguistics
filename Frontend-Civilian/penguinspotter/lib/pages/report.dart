@@ -254,6 +254,8 @@ class _ReportState extends State<Report> {
       case 'ACTIVE':
       case 'COMPLETED':
         return 'Report confirmed. Thank you!';
+      case 'UNVERIFIED':
+        return 'Your photo looks like road damage. Because you placed the pin on the map, the city will check it before scheduling a repair. Thank you!';
       case 'REJECTED':
         return 'We could not spot road damage in this photo. Take a new, clearer photo to try again.';
       default:
@@ -262,7 +264,7 @@ class _ReportState extends State<Report> {
   }
 
   PenguinTone _statusTone(String status) => switch (status) {
-    'CONFIRMED' || 'ACTIVE' || 'COMPLETED' => PenguinTone.success,
+    'CONFIRMED' || 'ACTIVE' || 'COMPLETED' || 'UNVERIFIED' => PenguinTone.success,
     'REJECTED' => PenguinTone.warning,
     _ => PenguinTone.info,
   };
@@ -271,7 +273,8 @@ class _ReportState extends State<Report> {
     if (_isSubmitting ||
         _isPickingPhoto ||
         _isLocating ||
-        _reportStatus == 'CONFIRMED') {
+        _reportStatus == 'CONFIRMED' ||
+        _reportStatus == 'UNVERIFIED') {
       return;
     }
     if (title.text.trim().isEmpty || description.text.trim().isEmpty) {
@@ -341,6 +344,7 @@ class _ReportState extends State<Report> {
         if (result.status == 'REJECTED') _uploadedImageKey = null;
       });
       if (const {
+        'UNVERIFIED',
         'CONFIRMED',
         'ACTIVE',
         'COMPLETED',
@@ -696,6 +700,7 @@ class _ReportState extends State<Report> {
                         _isSubmitting ||
                             _isPickingPhoto ||
                             _reportStatus == 'CONFIRMED' ||
+                            _reportStatus == 'UNVERIFIED' ||
                             _reportStatus == 'PENDING'
                         ? null
                         : _reportStatus == 'REJECTED'
@@ -707,7 +712,7 @@ class _ReportState extends State<Report> {
                       _ => Icons.send_rounded,
                     }),
                     label: Text(switch (_reportStatus) {
-                      'CONFIRMED' => 'Report Submitted',
+                      'CONFIRMED' || 'UNVERIFIED' => 'Report Submitted',
                       'PENDING' => 'Report Saved',
                       'REJECTED' when isMobile => 'Take a New Photo',
                       'REJECTED' => 'Choose a New Photo',

@@ -59,7 +59,11 @@ class _HomeState extends State<Home> {
     });
     showPenguinSnack(
       context,
-      status == 'DISMISSED' ? 'Report dismissed.' : 'Report status updated.',
+      switch (status) {
+        'DISMISSED' => 'Report dismissed.',
+        'CONFIRMED' => 'Report confirmed. It can now be scheduled for repair.',
+        _ => 'Report status updated.',
+      },
       tone: PenguinTone.success,
     );
   }
@@ -153,6 +157,7 @@ class _HomeState extends State<Home> {
                           size: 18,
                         ),
                         label: Text(switch (status) {
+                          'UNVERIFIED' => 'Awaiting review',
                           'ACTIVE' => 'Active',
                           'COMPLETED' => 'Completed',
                           _ => 'Confirmed',

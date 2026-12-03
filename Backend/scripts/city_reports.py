@@ -17,15 +17,18 @@ logger = logging.getLogger(__name__)
 
 STAFF_GROUP = 'CityStaff'
 # What the city works with. PENDING (still being checked) and REJECTED (not road damage) are noise to them.
-CITY_STATUSES = ('CONFIRMED', 'ACTIVE', 'COMPLETED', 'DISMISSED')
+# UNVERIFIED: a map-placed (REMOTE) report the model accepted, waiting for staff to confirm it's there.
+CITY_STATUSES = ('UNVERIFIED', 'CONFIRMED', 'ACTIVE', 'COMPLETED', 'DISMISSED')
 # The map leaves out dismissed reports unless the staff member asks for them with ?status=DISMISSED
-DEFAULT_STATUSES = ('CONFIRMED', 'ACTIVE', 'COMPLETED')
+DEFAULT_STATUSES = ('UNVERIFIED', 'CONFIRMED', 'ACTIVE', 'COMPLETED')
 # The workflow: each new status, and the statuses a report may be in to move to it.
-# Anything not listed here (going backwards, skipping ACTIVE, reopening a dismissed report) is a 409.
+# Anything not listed here (going backwards, skipping ACTIVE, reopening a dismissed report,
+# starting a repair on an unverified report) is a 409.
 ALLOWED_TRANSITIONS = {
+    'CONFIRMED': ('UNVERIFIED',),
     'ACTIVE': ('CONFIRMED',),
     'COMPLETED': ('ACTIVE',),
-    'DISMISSED': ('CONFIRMED', 'ACTIVE'),
+    'DISMISSED': ('UNVERIFIED', 'CONFIRMED', 'ACTIVE'),
 }
 
 

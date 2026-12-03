@@ -48,7 +48,7 @@ class CityReportsTests(unittest.TestCase):
         self.assertEqual(body, {"city": "Salt Lake City", "state": "Utah", "reports": self.summaries})
         self.CityStaff.get_by_username.assert_called_once_with("jdoe")
         self.Report.get_city_summaries.assert_called_once_with(
-            "Salt Lake City", "Utah", ["CONFIRMED", "ACTIVE", "COMPLETED"])
+            "Salt Lake City", "Utah", ["UNVERIFIED", "CONFIRMED", "ACTIVE", "COMPLETED"])
 
     def test_city_always_comes_from_the_staff_record_never_the_request(self):
         # Asking for another city in the URL changes nothing: only the city_staff row decides
@@ -135,7 +135,8 @@ class ChangeStatusTests(unittest.TestCase):
         return result["statusCode"], json.loads(result["body"])
 
     def test_allowed_transitions(self):
-        cases = {"ACTIVE": ["CONFIRMED"], "COMPLETED": ["ACTIVE"], "DISMISSED": ["CONFIRMED", "ACTIVE"]}
+        cases = {"CONFIRMED": ["UNVERIFIED"], "ACTIVE": ["CONFIRMED"], "COMPLETED": ["ACTIVE"],
+                 "DISMISSED": ["UNVERIFIED", "CONFIRMED", "ACTIVE"]}
         for new_status, from_statuses in cases.items():
             with self.subTest(new_status):
                 code, body = self.call(new_status)
@@ -150,9 +151,12 @@ class ChangeStatusTests(unittest.TestCase):
         self.assertEqual(self.Report.change_city_status.call_args.args[4], "ACTIVE")
 
     def test_disallowed_transitions_are_a_conflict(self):
-        # (asked for, what the report really is): backwards, skipping ACTIVE, reopening, repeating
+        # (asked for, what the report really is): backwards, skipping ACTIVE, reopening, repeating,
+        # and starting or finishing a repair before staff confirmed an unverified report
         cases = [("ACTIVE", "COMPLETED"), ("COMPLETED", "CONFIRMED"), ("ACTIVE", "DISMISSED"),
-                 ("DISMISSED", "COMPLETED"), ("ACTIVE", "ACTIVE"), ("COMPLETED", "DISMISSED")]
+                 ("DISMISSED", "COMPLETED"), ("ACTIVE", "ACTIVE"), ("COMPLETED", "DISMISSED"),
+                 ("ACTIVE", "UNVERIFIED"), ("COMPLETED", "UNVERIFIED"), ("CONFIRMED", "CONFIRMED"),
+                 ("CONFIRMED", "ACTIVE")]
         self.Report.change_city_status.return_value = None
         for new_status, current in cases:
             with self.subTest(f"{current} -> {new_status}"):
@@ -162,7 +166,7 @@ class ChangeStatusTests(unittest.TestCase):
                 self.assertEqual(body["status"], current)
 
     def test_statuses_staff_cannot_set_are_bad_requests(self):
-        for body in (json.dumps({"status": "CONFIRMED"}), json.dumps({"status": "PENDING"}),
+        for body in (json.dumps({"status": "UNVERIFIED"}), json.dumps({"status": "PENDING"}),
                      json.dumps({"status": "REJECTED"}), json.dumps({}), json.dumps({"status": 5}),
                      json.dumps(["ACTIVE"]), "not json", ""):
             with self.subTest(body):
@@ -325,7 +329,8 @@ class ReportPhotoQueryTests(unittest.TestCase):
         self.assertIn('lower(trim(city)) = lower(trim(%s))', sql)
         self.assertIn('lower(trim(state)) = lower(trim(%s))', sql)
         self.assertIn('status = ANY(%s::status[])', sql)
-        self.assertEqual(params, (REPORT_ID, 'Example', 'UT', ['CONFIRMED', 'ACTIVE', 'COMPLETED', 'DISMISSED']))
+        self.assertEqual(params, (REPORT_ID, 'Example', 'UT',
+                                  ['UNVERIFIED', 'CONFIRMED', 'ACTIVE', 'COMPLETED', 'DISMISSED']))
         self.cursor.close.assert_called_once()
 
 
@@ -357,7 +362,8 @@ class CityStatsTests(unittest.TestCase):
         CitySummariesQueryTests.setUp(self)
         self.cursor.fetchone.return_value = (None, None, None)
         data = self.Report.get_city_stats('Example', 'UT')
-        self.assertEqual(data['counts'], dict.fromkeys(['CONFIRMED', 'ACTIVE', 'COMPLETED', 'DISMISSED'], 0))
+        self.assertEqual(data['counts'],
+                         dict.fromkeys(['UNVERIFIED', 'CONFIRMED', 'ACTIVE', 'COMPLETED', 'DISMISSED'], 0))
         self.assertEqual(data['daily'], [])
         self.assertIsNone(data['average_completion_seconds'])
         sql, params = self.cursor.execute.call_args.args

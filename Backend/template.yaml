@@ -412,7 +412,7 @@ Resources:
     Properties:
       ServiceToken: !GetAtt DatabaseInitFunction.Arn
       # Bump this whenever InitialScheme.sql changes so CloudFormation reruns it
-      SchemaVersion: '6'
+      SchemaVersion: '7'
 
   ReportCleanupFunction:
     Type: AWS::Serverless::Function

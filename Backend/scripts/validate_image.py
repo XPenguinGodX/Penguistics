@@ -84,7 +84,14 @@ def handler(event, context):
     else:
         confidence = load_model().confidence(photo)
         threshold = float(os.environ.get('CONFIDENCE_THRESHOLD', '0.35'))
-        status = 'CONFIRMED' if confidence >= threshold else 'REJECTED'
+        if confidence < threshold:
+            status = 'REJECTED'
+        elif report.location_source == 'REMOTE':
+            # The photo shows damage, but the pin was placed by hand, so the city
+            # must check the damage is really there before it can be scheduled
+            status = 'UNVERIFIED'
+        else:
+            status = 'CONFIRMED'
 
     Report.update_status(report.id, status, confidence)
     logger.info('Report %s %s (confidence %s)', report.id, status, confidence)

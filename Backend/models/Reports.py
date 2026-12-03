@@ -13,6 +13,9 @@ CITY_SUMMARY_COLUMNS = (
     "id, status, title, description, lat, long, confidencelvl, location_source, created_at, updated_at"
 )
 
+# Statuses city staff can see (stats and photos). Keep in step with CITY_STATUSES in scripts/city_reports.py.
+CITY_VISIBLE_STATUSES = ('UNVERIFIED', 'CONFIRMED', 'ACTIVE', 'COMPLETED', 'DISMISSED')
+
 
 def _city_summary(row) -> dict:
     """Turn a row selected with CITY_SUMMARY_COLUMNS into the JSON shape the city app reads."""
@@ -334,12 +337,12 @@ class Report:
                      GROUP BY day) daily),
                   (SELECT AVG(EXTRACT(EPOCH FROM (updated_at - created_at)))
                    FROM scoped WHERE status = 'COMPLETED' AND updated_at >= created_at);""",
-                (city, state, ['CONFIRMED', 'ACTIVE', 'COMPLETED', 'DISMISSED']),
+                (city, state, list(CITY_VISIBLE_STATUSES)),
             )
             counts, daily, average = cursor.fetchone()
             return {
                 'counts': {status: int((counts or {}).get(status, 0))
-                           for status in ['CONFIRMED', 'ACTIVE', 'COMPLETED', 'DISMISSED']},
+                           for status in CITY_VISIBLE_STATUSES},
                 'daily': daily or [],
                 'average_completion_seconds': float(average) if average is not None else None,
             }
@@ -356,7 +359,7 @@ class Report:
                 WHERE id = %s AND lower(trim(city)) = lower(trim(%s))
                   AND lower(trim(state)) = lower(trim(%s))
                   AND status = ANY(%s::status[]);""",
-                (report_id, city, state, ['CONFIRMED', 'ACTIVE', 'COMPLETED', 'DISMISSED']),
+                (report_id, city, state, list(CITY_VISIBLE_STATUSES)),
             )
             row = cursor.fetchone()
             return row[0] if row else None

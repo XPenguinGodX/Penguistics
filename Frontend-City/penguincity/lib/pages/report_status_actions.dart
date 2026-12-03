@@ -68,6 +68,23 @@ class _ReportStatusActionsState extends State<ReportStatusActions> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        // Map-placed reports can't be scheduled until someone confirms the damage is there
+        if (status == 'UNVERIFIED') ...[
+          const Text(
+            'The reporter placed this pin on the map instead of reporting on site. '
+            'Check the photo and location, then confirm the damage is there.',
+          ),
+          const SizedBox(height: 8),
+          FilledButton(
+            onPressed: _busy ? null : () => _change('CONFIRMED'),
+            child: const Text('Confirm damage is there'),
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton(
+            onPressed: _busy ? null : () => _change('DISMISSED'),
+            child: const Text('Dismiss'),
+          ),
+        ],
         if (status == 'CONFIRMED' || status == 'ACTIVE') ...[
           FilledButton(
             onPressed: _busy

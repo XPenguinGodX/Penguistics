@@ -154,7 +154,7 @@ class _CityStatsState extends State<CityStats> {
                       style: Theme.of(context).textTheme.titleLarge,
                     ),
                     const Text(
-                      'Confirmed, active, completed, and dismissed reports. Dates with no reports are omitted.',
+                      'Reports awaiting review, confirmed, active, completed, and dismissed. Dates with no reports are omitted.',
                     ),
                     if (daily.isEmpty)
                       const Padding(
